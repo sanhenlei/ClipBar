@@ -195,13 +195,6 @@ struct HistoryView: View {
                 Text(fmtDate(e.timestamp.timeIntervalSince1970 * 1000)).font(.system(size: 10)).foregroundColor(.secondary)
                 HStack(spacing: 6) {
                     Button { onRequestFavText(e.content) } label: { Image(systemName: "star") }.buttonStyle(.plain).help("收藏")
-                    Button {
-                        copyText(e.content)
-                        onNotify("已复制")
-                    } label: {
-                        Text("复制").font(.system(size: 10, weight: .medium)).padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.accentColor).foregroundColor(.white).cornerRadius(4)
-                    }.buttonStyle(.plain)
                     Button { history.remove(e) } label: { Image(systemName: "trash").font(.system(size: 10)) }
                         .buttonStyle(.plain).foregroundColor(.secondary)
                 }
@@ -216,9 +209,9 @@ struct HistoryView: View {
         HStack(spacing: 8) {
             Group {
                 if let data = Data(base64Encoded: e.content), let img = NSImage(data: data) {
-                    Image(nsImage: img).resizable().scaledToFit().frame(height: 46).cornerRadius(4)
+                    Image(nsImage: img).resizable().scaledToFit().frame(height: 64).cornerRadius(4)
                 } else {
-                    Rectangle().fill(Color.gray.opacity(0.2)).frame(height: 46)
+                    Rectangle().fill(Color.gray.opacity(0.2)).frame(height: 64)
                 }
             }
             .contentShape(Rectangle())
@@ -226,25 +219,17 @@ struct HistoryView: View {
                 copyImage(e.content)
                 onNotify("已复制图片")
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("图片 \(Int(e.width ?? 0)) × \(Int(e.height ?? 0))").font(.system(size: 11, weight: .medium))
-                Text(fmtDate(e.timestamp.timeIntervalSince1970 * 1000)).font(.system(size: 10)).foregroundColor(.secondary)
-            }
             Spacer()
-            HStack(spacing: 6) {
-                Button { onRequestFavImg(e.content) } label: { Image(systemName: "star") }.buttonStyle(.plain).help("收藏")
-                Button {
-                    if let data = Data(base64Encoded: e.content), let img = NSImage(data: data) { preview = img }
-                } label: { Image(systemName: "magnifyingglass") }.buttonStyle(.plain).help("预览大图")
-                Button {
-                    copyImage(e.content)
-                    onNotify("已复制图片")
-                } label: {
-                    Text("复制").font(.system(size: 10, weight: .medium)).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.accentColor).foregroundColor(.white).cornerRadius(4)
-                }.buttonStyle(.plain)
-                Button { history.remove(e) } label: { Image(systemName: "trash").font(.system(size: 10)) }
-                    .buttonStyle(.plain).foregroundColor(.secondary)
+            VStack(alignment: .trailing, spacing: 6) {
+                Text(fmtDate(e.timestamp.timeIntervalSince1970 * 1000)).font(.system(size: 10)).foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    Button { onRequestFavImg(e.content) } label: { Image(systemName: "star") }.buttonStyle(.plain).help("收藏")
+                    Button {
+                        if let data = Data(base64Encoded: e.content), let img = NSImage(data: data) { preview = img }
+                    } label: { Image(systemName: "magnifyingglass") }.buttonStyle(.plain).help("预览大图")
+                    Button { history.remove(e) } label: { Image(systemName: "trash").font(.system(size: 10)) }
+                        .buttonStyle(.plain).foregroundColor(.secondary)
+                }
             }
         }
         .padding(8)

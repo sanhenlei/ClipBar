@@ -24,6 +24,7 @@ struct FavoritesView: View {
 
     // 密码显示（按条目）
     @State private var revealed: Set<String> = []
+    @AppStorage("ClipBarTreeCollapsed") private var treeCollapsed = false
 
     enum ConfirmKind: Identifiable {
         case delCat(Cat, Int, Int)
@@ -68,12 +69,22 @@ struct FavoritesView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            treePane
-                .frame(width: 224)
-                .background(Color(.controlBackgroundColor))
-            Divider()
-            contentPane
+        Group {
+        if treeCollapsed {
+            VStack(spacing: 0) {
+                catTabBar
+                Divider()
+                contentPane
+            }
+        } else {
+            HStack(spacing: 0) {
+                treePane
+                    .frame(width: 224)
+                    .background(Color(.controlBackgroundColor))
+                Divider()
+                contentPane
+            }
+        }
         }
         // 删除/移动确认
         .alert("确认操作", isPresented: Binding(
@@ -160,6 +171,7 @@ struct FavoritesView: View {
                 }
                 smallBtn("导入", "导入 uTools 插件数据文件（合并去重）") { importFile() }
                 smallBtn("导出", "导出为 uTools 插件可导入的 JSON") { exportFile() }
+                smallBtn("«", "收起为 tabs 栏") { treeCollapsed = true }
             }
             .padding(.horizontal, 6)
             .padding(.top, 6)
@@ -198,6 +210,72 @@ struct FavoritesView: View {
         .background(Color(.textBackgroundColor))
         .cornerRadius(5)
         .help(tip)
+    }
+
+    // MARK: 折叠态：横向 tabs 级联栏，选中分类的每一层祖先各一行，父级页签跟随高亮，多级分类每级可选
+    private var catTabBar: some View {
+        // 选中分类的祖先链：例 sqlserver → [sql, sqlserver]；sql → [sql]；全部分类 → []
+        var chain: [Cat] = []
+        var cur = store.cat(id: store.selectedCat)
+        while let c = cur, c.id != store.rootId {
+            chain.insert(c, at: 0)
+            cur = c.parent.isEmpty ? nil : store.cat(id: c.parent)
+        }
+        var rows: [(cats: [Cat], activeId: String?)] = [
+            (store.children(of: store.rootId), chain.first?.id)
+        ]
+        for (i, c) in chain.enumerated() {
+            let kids = store.children(of: c.id)
+            if kids.isEmpty { break }
+            rows.append((kids, i + 1 < chain.count ? chain[i + 1].id : nil))
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows.indices, id: \.self) { i in
+                let row = rows[i]
+                if i > 0 { Divider() }
+                HStack(spacing: 0) {
+                    if i == 0 {
+                        Button { treeCollapsed = false } label: { Image(systemName: "sidebar.left") }
+                            .buttonStyle(.plain).help("展开分类树")
+                            .padding(.horizontal, 10)
+                        Rectangle().fill(Color.gray.opacity(0.25)).frame(width: 1, height: 16)
+                        if let root = store.cat(id: store.rootId) {
+                            catTab(root, label: "全部")
+                        }
+                    } else {
+                        Text("└").font(.system(size: 10)).foregroundColor(.secondary)
+                            .padding(.leading, 14).padding(.trailing, 4)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 0) {
+                            ForEach(row.cats, id: \.id) { catTab($0, sub: i > 0, activeId: row.activeId) }
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                }
+                .frame(height: i == 0 ? 32 : 26)
+            }
+        }
+        .background(Color(.controlBackgroundColor))
+    }
+
+    private func catTab(_ c: Cat, sub: Bool = false, label: String? = nil, activeId: String? = nil) -> some View {
+        let selected = (activeId ?? store.selectedCat) == c.id
+        return Text(label ?? c.name)
+            .font(.system(size: sub ? catFontSize - 1 : catFontSize, weight: selected ? .semibold : .regular))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(maxHeight: .infinity)
+            .background(selected ? Color.accentColor.opacity(0.15) : Color.clear)
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(Color.gray.opacity(0.25)).frame(width: 1, height: 14) // tab 间分割线
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                store.selectedCat = c.id
+                store.expanded.insert(c.id)
+            }
+            .help(c.name)
     }
 
     private func treeRow(_ r: TreeRow) -> some View {
@@ -611,6 +689,7 @@ struct CredGroupView: View {
                     .onTapGesture { revealed.toggle() }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // 密码列不拉伸：紧贴内容，右侧只留固定按钮位，空由前面几列分摊
     }
 }
+

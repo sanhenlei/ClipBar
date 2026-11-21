@@ -42,7 +42,7 @@ struct RootView: View {
     var setPinned: (Bool) -> Void
     var onHotKeyChange: (UInt32, UInt32) -> Bool
 
-    @State private var pinned = true
+    @AppStorage("ClipBarPinned") private var pinned = true
     @State private var favText: String?
     @State private var favImg: String?
     @State private var toast: String?
@@ -67,7 +67,6 @@ struct RootView: View {
                     .help("设置（快捷键 / 历史条数）")
                 Button {
                     pinned.toggle()
-                    setPinned(pinned)
                 } label: {
                     Image(systemName: pinned ? "pin.fill" : "pin")
                 }
@@ -100,6 +99,7 @@ struct RootView: View {
             }
         }
         .frame(minWidth: 940, minHeight: 500)
+        .onChange(of: pinned) { p in setPinned(p) } // 设置面板/图钉两处改动都从这里同步到窗口层级
         .overlay(alignment: .bottom) {
             if let t = toast {
                 Text(t)
@@ -238,7 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         p.title = "ClipBar"
-        p.level = .floating
+        // 启动时按存储的悬停设置设层级；onChange 只在值变化时触发，首帧不会同步到面板
+        let pinned = UserDefaults.standard.object(forKey: "ClipBarPinned") as? Bool ?? true
+        p.level = pinned ? .floating : .normal
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false

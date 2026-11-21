@@ -11,6 +11,7 @@ struct SettingsSheet: View {
     @State private var histMax: String = String(UserDefaults.standard.object(forKey: "ClipBarHistMax") as? Int ?? 50)
     @AppStorage("ClipBarCatSize") private var catSize: Double = 12
     @AppStorage("ClipBarCardSize") private var cardSize: Double = 12
+    @AppStorage("ClipBarPinned") private var pinnedDefault = true
     @State private var recording = false
     @State private var monitor: Any?
     @State private var msg = ""
@@ -44,6 +45,13 @@ struct SettingsSheet: View {
                     .frame(width: 70)
                     .multilineTextAlignment(.trailing)
                 Text("条（10-500）").font(.system(size: 11)).foregroundColor(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                Text("窗口悬停").font(.system(size: 12))
+                Spacer()
+                Toggle("启用悬停", isOn: $pinnedDefault).toggleStyle(.checkbox).font(.system(size: 12))
+                Text("（默认固定在最前，与顶栏图钉同步）").font(.system(size: 11)).foregroundColor(.secondary)
             }
 
             HStack(spacing: 8) {

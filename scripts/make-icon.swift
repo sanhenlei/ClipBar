@@ -1,58 +1,39 @@
 // 图标生成脚本：swift scripts/make-icon.swift <输出目录>
-// 设计：蓝色渐变圆角底 + 白色剪贴板 + 板夹 + 三根柱状图（Clip"Bar"）
+// 设计：蓝色渐变圆角底 + 白色 doc.on.clipboard 符号（与状态栏小图标同款）
 import AppKit
 
 let outDir = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "."
 let size: CGFloat = 1024
 
-func draw(_ s: CGFloat) -> NSImage {
-    let img = NSImage(size: NSSize(width: s, height: s))
-    img.lockFocus()
+let canvas = NSImage(size: NSSize(width: size, height: size))
+canvas.lockFocus()
 
-    // 背景圆角矩形 + 对角渐变
-    let bg = NSBezierPath(roundedRect: NSRect(x: 64*s, y: 64*s, width: 896*s, height: 896*s), xRadius: 208*s, yRadius: 208*s)
-    let grad = NSGradient(starting: NSColor(red: 0.27, green: 0.55, blue: 1.0, alpha: 1),
-                          ending: NSColor(red: 0.12, green: 0.27, blue: 0.85, alpha: 1))!
-    grad.draw(in: bg, angle: -70)
-    NSColor(white: 1, alpha: 0.14).setFill()
-    bg.fill()
+// 背景圆角矩形 + 对角渐变
+let bg = NSBezierPath(roundedRect: NSRect(x: 64*size, y: 64*size, width: 896*size, height: 896*size), xRadius: 208*size, yRadius: 208*size)
+let grad = NSGradient(starting: NSColor(red: 0.27, green: 0.55, blue: 1.0, alpha: 1),
+                      ending: NSColor(red: 0.12, green: 0.27, blue: 0.85, alpha: 1))!
+grad.draw(in: bg, angle: -70)
+NSColor(white: 1, alpha: 0.14).setFill()
+bg.fill()
 
-    // 剪贴板板身（白，微投影）
-    let shadow = NSShadow()
-    shadow.shadowColor = NSColor(white: 0, alpha: 0.28)
-    shadow.shadowBlurRadius = 24 * s / 1024
-    shadow.shadowOffset = NSSize(width: 0, height: -10 * s / 1024)
-    NSGraphicsContext.current?.saveGraphicsState()
-    shadow.set()
-    let board = NSBezierPath(roundedRect: NSRect(x: 300*s, y: 190*s, width: 424*s, height: 640*s), xRadius: 44*s, yRadius: 44*s)
-    NSColor.white.setFill()
-    board.fill()
-    NSGraphicsContext.current?.restoreGraphicsState()
-
-    // 板夹
-    let clip = NSBezierPath(roundedRect: NSRect(x: 424*s, y: 768*s, width: 176*s, height: 116*s), xRadius: 30*s, yRadius: 30*s)
-    NSColor(red: 0.12, green: 0.27, blue: 0.85, alpha: 1).setFill()
-    clip.fill()
-
-    // 柱状图三根（对应收藏/历史/搜索三块功能），顶部圆角
-    let bars: [(x: CGFloat, h: CGFloat, c: NSColor)] = [
-        (356*s, 150*s, NSColor(red: 1.0, green: 0.62, blue: 0.10, alpha: 1)),
-        (462*s, 250*s, NSColor(red: 0.10, green: 0.72, blue: 0.55, alpha: 1)),
-        (568*s, 350*s, NSColor(red: 0.24, green: 0.50, blue: 1.0, alpha: 1)),
-    ]
-    for b in bars {
-        let rect = NSRect(x: b.x, y: 262*s, width: 100*s, height: b.h)
-        let bar = NSBezierPath(roundedRect: rect, xRadius: 22*s, yRadius: 22*s)
-        b.c.setFill()
-        bar.fill()
-    }
-
-    img.unlockFocus()
-    return img
+// doc.on.clipboard 模板符号：先渲染成位图再整体染白（sourceAtop 只作用于符号自身）
+let base = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "ClipBar")!
+let sym = base.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 560, weight: .medium))!
+let tinted = NSImage(size: sym.size, flipped: false) { _ in
+    sym.draw(in: NSRect(origin: .zero, size: sym.size))
+    NSColor.white.set()
+    NSRect(origin: .zero, size: sym.size).fill(using: .sourceAtop)
+    return true
 }
+let target: CGFloat = 620 * size / 1024
+let scale = target / max(sym.size.width, sym.size.height)
+let w = sym.size.width * scale
+let h = sym.size.height * scale
+tinted.draw(in: NSRect(x: (size - w) / 2, y: (size - h) / 2, width: w, height: h))
 
-let img = draw(size)
-guard let tiff = img.tiffRepresentation,
+canvas.unlockFocus()
+
+guard let tiff = canvas.tiffRepresentation,
       let rep = NSBitmapImageRep(data: tiff),
       let png = rep.representation(using: .png, properties: [:]) else {
     fatalError("render failed")
