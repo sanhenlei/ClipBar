@@ -160,6 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: NSPanel!
     private var statusItem: NSStatusItem?
     private var keyMonitor: Any?
+    private var spaceObserver: Any?
+    /// 用户意图的面板可见性；切换空间时系统会把 canJoinAllSpaces 的隐藏面板
+    /// 重新挂到新 Space（进入全屏必触发），据此把它压回去
+    private var panelShouldBeVisible = true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         manager.history = history
@@ -172,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         setupPanel()
         installCmdWClose()
+        installSpaceGuard()
         HotKeyCenter.onToggle = { [weak self] in self?.togglePanel() }
         panel.makeKeyAndOrderFront(nil) // 首次启动展示面板
     }
@@ -182,9 +187,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 13 = kVK_ANSI_W；面板为 key 时拦截
             if ev.keyCode == 13, ev.modifierFlags.contains(.command), self?.panel.isKeyWindow == true {
                 self?.panel.orderOut(nil)
+                self?.panelShouldBeVisible = false
                 return nil
             }
             return ev
+        }
+    }
+
+    /// 隐藏状态下切空间（如 Chrome 视频进全屏）时系统会把面板重新显示出来，监听后压回
+    private func installSpaceGuard() {
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.panelShouldBeVisible, self.panel.isVisible else { return }
+            self.panel.orderOut(nil)
         }
     }
 
@@ -257,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 唤出面板：先激活应用，否则未激活 accessory 应用的普通层级窗口抬不到其他应用之上
     private func bringToFront() {
+        panelShouldBeVisible = true
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
@@ -268,6 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func togglePanel() {
         if panel.isVisible {
             panel.orderOut(nil)
+            panelShouldBeVisible = false
         } else {
             bringToFront()
         }
