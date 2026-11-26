@@ -169,8 +169,14 @@ struct FavoritesView: View {
                         store.expanded = Set(store.data.cats.map(\.id))
                     }
                 }
-                smallBtn("导入", "导入 uTools 插件数据文件（合并去重）") { importFile() }
+                smallBtn("导入", "选择 JSON 作为存储文件：有效内容覆盖当前数据，之后持续读写该文件（可放云盘多机同步）") { importFile() }
                 smallBtn("导出", "导出为 uTools 插件可导入的 JSON") { exportFile() }
+                if store.isBound {
+                    smallBtn("恢复默认存储", "解除外部文件绑定，改回默认 data.json（当前数据写回默认文件）") {
+                        store.resetStorage()
+                        onNotify("已恢复默认存储：data.json")
+                    }
+                }
                 smallBtn("«", "收起为 tabs 栏") { treeCollapsed = true }
             }
             .padding(.horizontal, 6)
@@ -502,9 +508,8 @@ struct FavoritesView: View {
         op.allowedContentTypes = [.json]
         if op.runModal() == .OK, let url = op.url {
             do {
-                let text = try String(contentsOf: url, encoding: .utf8)
-                try store.importJSON(text)
-                onNotify("导入完成：\(url.lastPathComponent)")
+                try store.bindStorage(to: url)
+                onNotify("已绑定存储文件（之后数据读写此文件）：\(url.path)")
             } catch {
                 onNotify("导入失败：\(error.localizedDescription)")
             }

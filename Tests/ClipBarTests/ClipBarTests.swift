@@ -24,20 +24,20 @@ final class StoreTests: XCTestCase {
         return String(data: try JSONEncoder().encode(d), encoding: .utf8)!
     }
 
-    func testImportMergeDedup() throws {
+    func testImportOverwrite() throws {
         let s = makeStore()
         let json = try testJSON()
-        try s.importJSON(json)
-        try s.importJSON(json) // 重复导入不得产生重复
+        try s.loadJSON(json)
+        try s.loadJSON(json) // 覆盖模式：重复导入直接替换，不得产生重复
         XCTAssertEqual(s.data.items.count, 3)
-        XCTAssertEqual(s.data.cats.count, 3) // 自身根 + 工作 + 服务器（同名同路径判重）
+        XCTAssertEqual(s.data.cats.count, 3)
         let server = s.data.cats.first { $0.name == "服务器" }
         XCTAssertEqual(s.pathName(server!.id), "全部分类 / 工作 / 服务器")
     }
 
     func testDelCatCascades() throws {
         let s = makeStore()
-        try s.importJSON(try testJSON())
+        try s.loadJSON(try testJSON())
         let work = s.data.cats.first { $0.name == "工作" }!
         s.delCat(work.id) // 连带子分类与内容
         XCTAssertEqual(s.data.items.count, 0)
@@ -46,7 +46,7 @@ final class StoreTests: XCTestCase {
 
     func testCanMoveRejectsDescendantAndRoot() throws {
         let s = makeStore()
-        try s.importJSON(try testJSON())
+        try s.loadJSON(try testJSON())
         let root = s.rootId
         let work = s.data.cats.first { $0.name == "工作" }!
         let server = s.data.cats.first { $0.name == "服务器" }!
@@ -73,7 +73,7 @@ final class StoreTests: XCTestCase {
 
     func testRootRecentViewShows20NonCred() throws {
         let s = makeStore()
-        try s.importJSON(try testJSON())
+        try s.loadJSON(try testJSON())
         let (list, isRecent) = s.displayItems(catId: s.rootId, kw: "")
         XCTAssertTrue(isRecent)
         XCTAssertFalse(list.contains { $0.isCred }) // 根分类最近视图不含凭据

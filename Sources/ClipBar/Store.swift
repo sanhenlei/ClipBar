@@ -89,7 +89,7 @@ final class Store: ObservableObject {
     @Published var catFilter: String = "" // 树分类名过滤
     @Published var localKw: String = "" // 本分类内容搜索
 
-    private let fileURL: URL
+    private var fileURL: URL
     private var autoSave = true
 
     static func defaultURL() -> URL {
@@ -100,7 +100,8 @@ final class Store: ObservableObject {
     }
 
     init(fileURL url: URL? = nil) {
-        fileURL = url ?? Self.defaultURL()
+        // 用户绑定过外部存储文件（云盘同步）则优先使用该路径
+        fileURL = url ?? UserDefaults.standard.string(forKey: "ClipBarStoreURL").map { URL(fileURLWithPath: $0) } ?? Self.defaultURL()
         if let d = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode(FavData.self, from: d) {
             autoSave = false
@@ -346,69 +347,38 @@ final class Store: ObservableObject {
         return String(data: d, encoding: .utf8) ?? "{}"
     }
 
-    func importJSON(_ text: String) throws {
+    /// 覆盖式载入：直接替换全部数据，重复导入不会产生重复数据
+    func loadJSON(_ text: String) throws {
         guard let d = try? JSONDecoder().decode(FavData.self, from: Data(text.utf8)),
               !d.cats.isEmpty else {
             throw NSError(domain: "ClipBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "文件格式不符（需要包含 cats 与 items）"])
         }
-        merge(d)
+        autoSave = false
+        data = Self.heal(d)
+        autoSave = true
+        selectedCat = rootId
         save()
     }
 
-    /// 合并规则同插件：分类按同名同路径判重；条目按「同分类路径下 主机/文本/图片相同」判重
-    private func merge(_ inc: FavData) {
-        var d = data
-        func pName(_ dd: FavData, _ id: String) -> String {
-            var names: [String] = []
-            var cur = dd.cats.first { $0.id == id }
-            while let c = cur {
-                names.insert(c.name, at: 0)
-                cur = c.parent.isEmpty ? nil : dd.cats.first { $0.id == c.parent }
-            }
-            return names.joined(separator: "/")
+    var isBound: Bool { fileURL != Self.defaultURL() }
+
+    /// 把所选文件绑定为存储文件：文件含有效数据→覆盖当前数据；空/新文件→把当前数据写进去。
+    /// 路径持久化，重启后继续读写该文件（可放云盘实现多机同步）
+    func bindStorage(to url: URL) throws {
+        if let d = try? Data(contentsOf: url),
+           let nd = try? JSONDecoder().decode(FavData.self, from: d), !nd.cats.isEmpty,
+           let text = String(data: d, encoding: .utf8) {
+            try loadJSON(text) // 有效数据文件：内容覆盖当前数据
         }
-        func depth(_ dd: FavData, _ c: Cat) -> Int {
-            var n = 0
-            var cur: Cat? = c
-            while let x = cur, !x.parent.isEmpty {
-                cur = dd.cats.first { $0.id == x.parent }
-                n += 1
-            }
-            return n
-        }
-        guard let rootB = d.cats.first(where: { $0.parent.isEmpty }) else { return }
-        let rootI = inc.cats.first(where: { $0.parent.isEmpty })
-        var idMap: [String: String] = [:]
-        if let r = rootI { idMap[r.id] = rootB.id }
-        for c in inc.cats.filter({ $0.id != rootI?.id }).sorted(by: { depth(inc, $0) < depth(inc, $1) }) {
-            if idMap[c.id] != nil { continue }
-            let incPath = pName(inc, c.id)
-            if let exist = d.cats.first(where: { pName(d, $0.id) == incPath }) {
-                idMap[c.id] = exist.id
-                continue
-            }
-            let nc = Cat(id: Self.rid("c"), name: c.name, parent: idMap[c.parent] ?? rootB.id)
-            d.cats.append(nc)
-            idMap[c.id] = nc.id
-        }
-        func sameAs(_ x: FavItem, _ it: FavItem) -> Bool {
-            if it.type == "cred" { return x.type == "cred" && x.host == it.host }
-            if it.type == "img" { return x.type == "img" && x.src == it.src }
-            return x.type != "cred" && x.type != "img" && x.text == it.text
-        }
-        for it in inc.items {
-            let catId = idMap[it.cat] ?? rootB.id
-            let catPath = pName(d, catId)
-            if d.items.contains(where: { sameAs($0, it) && pName(d, $0.cat) == catPath }) { continue }
-            var copy = it
-            copy.id = Self.rid("i")
-            copy.cat = catId
-            if copy.type.isEmpty { copy.type = "text" }
-            if copy.type == "img" && copy.src.isEmpty { copy.type = "text" }
-            d.items.append(copy)
-        }
-        autoSave = false
-        data = d
-        autoSave = true
+        fileURL = url
+        UserDefaults.standard.set(url.path, forKey: "ClipBarStoreURL")
+        save()
+    }
+
+    /// 解除绑定：改回默认 data.json（当前数据随之写回默认文件）
+    func resetStorage() {
+        UserDefaults.standard.removeObject(forKey: "ClipBarStoreURL")
+        fileURL = Self.defaultURL()
+        save()
     }
 }
