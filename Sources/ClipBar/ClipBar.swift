@@ -176,9 +176,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         setupPanel()
         installCmdWClose()
+        installEditMenu()
         installSpaceGuard()
         HotKeyCenter.onToggle = { [weak self] in self?.togglePanel() }
         panel.makeKeyAndOrderFront(nil) // 首次启动展示面板
+    }
+
+    /// LSUIElement 无菜单栏、缺 Edit 菜单，文本框的 ⌘C/⌘V/⌘X/⌘A 无处派发；补一个隐藏主菜单
+    private func installEditMenu() {
+        let main = NSMenu()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let item = NSMenuItem()
+        item.submenu = edit
+        main.addItem(item)
+        NSApp.mainMenu = main
     }
 
     /// ⌘W 关闭面板（accessory 应用无菜单栏，没有系统级 ⌘W 入口，本地监听实现）；只关窗口不退出
