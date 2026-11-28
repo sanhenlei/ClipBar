@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Sparkle
 import Carbon.HIToolbox
 
 // MARK: - 全局热键（默认 ⌘⇧V 呼出/隐藏面板；改键改 register 默认参数）
@@ -155,6 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private let store = Store()
+    /// Sparkle 自动更新：启动即初始化（startingUpdater: true 读取 Info.plist 的 SUFeedURL）
+    private let updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
     private let history = ClipboardHistory()
     private let manager = ClipboardManager()
     private var panel: NSPanel!
@@ -238,6 +241,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showMenuItem = show
         refreshShowTitle()
         menu.addItem(show)
+        menu.addItem(.separator())
+        // 检查中/安装中 Sparkle 会通过菜单项校验自动置灰
+        menu.addItem(NSMenuItem(title: "检查更新", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: ""))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "退出 ClipBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu // 点击图标弹菜单（比 button action 更可靠）

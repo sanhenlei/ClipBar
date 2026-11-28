@@ -1,6 +1,10 @@
 # ClipBar
 
-macOS 剪贴板历史 + 常用内容收藏工具。纯 Swift（SwiftUI + AppKit），无第三方依赖，状态栏常驻。
+macOS 剪贴板历史 + 常用内容收藏工具。纯 Swift（SwiftUI + AppKit），状态栏常驻，使用 [Sparkle 2](https://sparkle-project.org) 实现自动更新。
+
+## 安装
+
+从 [Releases](https://github.com/sanhenlei/ClipBar/releases/latest) 下载 `ClipBar.dmg`，拖入 Applications 即可。应用为 ad-hoc 签名（无开发者证书），首次打开若被 Gatekeeper 拦截，右键 → 打开一次即可；后续更新通过应用菜单「检查更新」自动完成。
 
 ## 功能
 
@@ -42,6 +46,8 @@ macOS 剪贴板历史 + 常用内容收藏工具。纯 Swift（SwiftUI + AppKit�
 
 - 最低系统：macOS 13+
 - 构建：`scripts/make-app.sh`（release 构建 + 更新 `ClipBar.app`；Info.plist / 图标为包内静态资源）
+- 打包 DMG：`scripts/make-dmg.sh`
+- 自动更新：Sparkle 2（SPM 引入）；发版只需打 tag（`v2.2`），GitHub Actions 自动构建、EdDSA 签名、生成 appcast 并发布 Release
 
 ## 已知限制
 
@@ -53,3 +59,7 @@ macOS 剪贴板历史 + 常用内容收藏工具。纯 Swift（SwiftUI + AppKit�
 
 - 忽略指定应用（如密码管理器）的复制记录
 - 收藏 + 历史全局统一搜索
+
+## License
+
+[MIT](LICENSE)

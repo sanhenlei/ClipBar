@@ -1,0 +1,74 @@
+# 发版流程：git tag v2.2 && git push origin v2.2 → 自动构建、打 DMG、EdDSA 签名、生成 appcast.xml、发 Release
+# 前置：GitHub Secret SPARKLE_PRIVATE_KEY（bin/generate_keys -x 导出的内容）
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14
+    env:
+      BUILD_ARGS: --arch arm64 # 两台机器均为 Apple Silicon，只出 arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 完整历史用于按提交数推 CFBundleVersion
+
+      - name: 校验 tag 并注入版本号
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+(\.[0-9]+)+$ ]] || { echo "tag 需为 v主.次 形式，如 v2.2"; exit 1; }
+          VERSION=${GITHUB_REF_NAME#v}
+          BUILD=$(git rev-list --count HEAD)
+          /usr/lib/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" scripts/Info.plist
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+
+      - name: 编译与测试
+        run: |
+          swift test
+          ./scripts/make-app.sh
+
+      - name: 制作 DMG
+        run: ./scripts/make-dmg.sh
+
+      - name: EdDSA 签名并生成 appcast.xml
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          [ -n "$SPARKLE_PRIVATE_KEY" ] || { echo "缺少 Secret SPARKLE_PRIVATE_KEY"; exit 1; }
+          curl -sL -o /tmp/sparkle.tar.xz https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz
+          mkdir -p /tmp/sparkle && tar xf /tmp/sparkle.tar.xz -C /tmp/sparkle bin/sign_update
+          printf '%s' "$SPARKLE_PRIVATE_KEY" > /tmp/sparkle.key
+          SIG=$(/tmp/sparkle/bin/sign_update ClipBar.dmg --ed-key-file /tmp/sparkle.key) || exit 1
+          rm -f /tmp/sparkle.key /tmp/sparkle.tar.xz
+          echo "签名输出: $SIG"
+          ED=$(echo "$SIG" | sed -E 's/.*edSignature="([^"]+)".*/\1/')
+          LEN=$(echo "$SIG" | sed -E 's/.*length="([0-9]+)".*/\1/')
+          [ -n "$ED" ] && [ -n "$LEN" ] || { echo "签名解析失败"; exit 1; }
+          PUB_DATE=$(date -u "+%a, %d %b %Y %H:%M:%S GMT")
+          cat > appcast.xml <<EOF
+          <?xml version="1.0" standalone="yes"?>
+          <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+            <channel>
+              <title>ClipBar</title>
+              <item>
+                <title>ClipBar $VERSION ($BUILD)</title>
+                <pubDate>$PUB_DATE</pubDate>
+                <sparkle:version>$BUILD</sparkle:version>
+                <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+                <enclosure url="https://github.com/sanhenlei/ClipBar/releases/latest/download/ClipBar.dmg" sparkle:edSignature="$ED" length="$LEN" type="application/x-apple-diskimage"/>
+              </item>
+            </channel>
+          </rss>
+          EOF
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" ClipBar.dmg appcast.xml --title "ClipBar $VERSION" --notes "自动构建版本 $VERSION (build $BUILD)"

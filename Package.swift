@@ -11,11 +11,13 @@ let package = Package(
     products: [
         .executable(name: "ClipBar", targets: ["ClipBar"])
     ],
-    dependencies: [],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.10.1")
+    ],
     targets: [
         .executableTarget(
             name: "ClipBar",
-            dependencies: [],
+            dependencies: [.product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/ClipBar",
             resources: []
         ),

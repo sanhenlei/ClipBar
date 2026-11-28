@@ -3,7 +3,7 @@
 # 优先更新 /Applications/ClipBar.app（用户实际运行的副本）；不存在则在项目下重建完整包
 set -euo pipefail
 cd "$(dirname "$0")/.."
-swift build -c release
+swift build -c release ${BUILD_ARGS:-}
 DEST=/Applications/ClipBar.app
 if [ ! -d "$DEST" ]; then
     DEST="$(pwd)/ClipBar.app"
@@ -12,5 +12,12 @@ if [ ! -d "$DEST" ]; then
     [ -f "$DEST/Contents/Resources/AppIcon.icns" ] || cp scripts/icons/AppIcon.icns "$DEST/Contents/Resources/"
 fi
 cp .build/release/ClipBar "$DEST/Contents/MacOS/ClipBar"
+cp scripts/Info.plist "$DEST/Contents/Info.plist" # 刷新包内 plist（CI 注入版本号后需同步进来）
+# Sparkle 打包：SwiftPM 只链接不拷框架，需手动入包 + 补 rpath；替换二进制后必须 ad-hoc 重签（arm64 不签无法启动）
+mkdir -p "$DEST/Contents/Frameworks"
+rm -rf "$DEST/Contents/Frameworks/Sparkle.framework"
+cp -R .build/release/Sparkle.framework "$DEST/Contents/Frameworks/"
+install_name_tool -add_rpath @executable_path/../Frameworks "$DEST/Contents/MacOS/ClipBar" 2>/dev/null || true
+codesign --force --deep -s - "$DEST"
 touch "$DEST" # 更新包目录时间戳，Finder 里可见最新构建时间
 echo "✅ ClipBar.app 已更新: $DEST"
