@@ -158,7 +158,7 @@ struct RootView: View {
 
 // MARK: - App 入口：状态栏图标 + 悬浮面板 + 全局热键
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     /// @main 打在 NSApplicationDelegate 子类上不会自动接线 delegate，必须显式启动：
     /// 否则进程活着但 didFinishLaunching 永不执行 → 无图标/无面板/无监控（僵尸进程）
     static func main() {
@@ -203,7 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateState.onStatusChange = { [weak self] in self?.refreshCheckUpdateTitle() }
         updateState.refreshLatestVersion(force: true)
         HotKeyCenter.onToggle = { [weak self] in self?.togglePanel() }
-        panel.makeKeyAndOrderFront(nil) // 首次启动展示面板
+        DispatchQueue.main.async { [weak self] in
+            self?.bringToFront() // 首次启动展示面板
+        }
     }
 
     /// LSUIElement 无菜单栏、缺 Edit 菜单，文本框的 ⌘C/⌘V/⌘X/⌘A 无处派发；补一个隐藏主菜单
@@ -257,8 +259,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 已在运行时再次双击/激活 → 弹出面板（LSUIElement 无 Dock 图标，否则看起来像“打不开”）
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+        bringToFront()
         return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        panelShouldBeVisible = false
     }
 
     private var showMenuItem: NSMenuItem?
@@ -288,7 +294,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showPanel() {
-        bringToFront()
+        DispatchQueue.main.async { [weak self] in
+            self?.bringToFront()
+        }
     }
 
     private func refreshShowTitle() {
@@ -305,11 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkForUpdates() {
-        if #available(macOS 14.0, *) {
-            NSApp.activate()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        NSApp.activate(ignoringOtherApps: true)
         updateState.refreshLatestVersion(force: true)
         updaterController.checkForUpdates(nil)
     }
@@ -337,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
+        p.delegate = self
         p.setFrameAutosaveName("ClipBarPanel")
         p.center()
         let root = RootView(store: store, history: history, manager: manager, updateState: updateState, setPinned: { [weak self] pinned in
@@ -360,11 +365,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         panelShouldBeVisible = true
         if NSApp.isHidden { NSApp.unhide(nil) }
-        if #available(macOS 14.0, *) {
-            NSApp.activate()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
+        panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
     }
 
