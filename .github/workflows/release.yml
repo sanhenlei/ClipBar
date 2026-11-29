@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       BUILD_ARGS: --arch arm64 # 两台机器均为 Apple Silicon，只出 arm64
     steps:
