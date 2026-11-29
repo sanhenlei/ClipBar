@@ -147,6 +147,7 @@ struct HistoryView: View {
     var onRequestFavText: (String) -> Void
     var onRequestFavImg: (String) -> Void
     var onDidCopyEntry: (ClipEntry) -> Void = { _ in }
+    var onPasteEntry: (ClipEntry) -> Void = { _ in }
     var onNotify: (String) -> Void
 
     @State private var kw = ""
@@ -224,6 +225,11 @@ struct HistoryView: View {
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    copyText(e.content)
+                    onDidCopyEntry(e)
+                    onPasteEntry(e)
+                }
                 .onTapGesture {
                     copyText(e.content)
                     onDidCopyEntry(e)
@@ -253,6 +259,12 @@ struct HistoryView: View {
                 }
             }
             .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                if copyImage(e.content) {
+                    onDidCopyEntry(e)
+                    onPasteEntry(e)
+                }
+            }
             .onTapGesture {
                 if copyImage(e.content) {
                     onDidCopyEntry(e)

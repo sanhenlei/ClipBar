@@ -42,6 +42,7 @@ struct RootView: View {
     @ObservedObject var manager: ClipboardManager
     var setPinned: (Bool) -> Void
     var onHotKeyChange: (UInt32, UInt32) -> Bool
+    var onHideAndPaste: () -> Bool
 
     @AppStorage("ClipBarPinned") private var pinned = true
     @State private var favText: String?
@@ -94,6 +95,11 @@ struct RootView: View {
                         onRequestFavText: { favText = $0 },
                         onRequestFavImg: { favImg = $0 },
                         onDidCopyEntry: { manager.markHistoryCopy(entryId: $0.id) },
+                        onPasteEntry: { _ in
+                            if !onHideAndPaste() {
+                                notify("请在「系统设置 → 隐私与安全性 → 辅助功能」中授权 ClipBar")
+                            }
+                        },
                         onNotify: { notify($0) }
                     )
                     .frame(width: 300)
@@ -165,6 +171,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var keyMonitor: Any?
     private var spaceObserver: Any?
+    private var previousApp: NSRunningApplication?
+    private var appActivateObserver: Any?
     /// 用户意图的面板可见性；切换空间时系统会把 canJoinAllSpaces 的隐藏面板
     /// 重新挂到新 Space（进入全屏必触发），据此把它压回去
     private var panelShouldBeVisible = true
@@ -182,6 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installCmdWClose()
         installEditMenu()
         installSpaceGuard()
+        installPreviousAppTracker()
         HotKeyCenter.onToggle = { [weak self] in self?.togglePanel() }
         panel.makeKeyAndOrderFront(nil) // 首次启动展示面板
     }
@@ -223,6 +232,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func installPreviousAppTracker() {
+        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+            self?.previousApp = app
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     /// 已在运行时再次双击/激活 → 弹出面板（LSUIElement 无 Dock 图标，否则看起来像“打不开”）
@@ -244,7 +263,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(show)
         menu.addItem(.separator())
         // 检查中/安装中 Sparkle 会通过菜单项校验自动置灰
-        menu.addItem(NSMenuItem(title: "检查更新", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: ""))
+        let checkUpdate = NSMenuItem(title: "检查更新", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
+        checkUpdate.target = updaterController
+        menu.addItem(checkUpdate)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "退出 ClipBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu // 点击图标弹菜单（比 button action 更可靠）
@@ -288,6 +309,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.panel.level = pinned ? .floating : .normal
         }, onHotKeyChange: { [weak self] code, mods in
             self?.applyHotKeyChange(code: code, mods: mods) ?? false
+        }, onHideAndPaste: { [weak self] in
+            self?.hideAndPaste() ?? false
         })
         p.contentView = NSHostingView(rootView: root)
         panel = p
@@ -295,13 +318,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 唤出面板：先激活应用，否则未激活 accessory 应用的普通层级窗口抬不到其他应用之上
     private func bringToFront() {
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.bundleIdentifier != Bundle.main.bundleIdentifier {
+            previousApp = front
+        }
         panelShouldBeVisible = true
+        if NSApp.isHidden { NSApp.unhide(nil) }
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// 隐藏面板、将焦点交回上一个应用并模拟 ⌘V 粘贴
+    private func hideAndPaste() -> Bool {
+        guard isAccessibilityTrusted(prompt: true) else { return false }
+        panel.orderOut(nil)
+        panelShouldBeVisible = false
+        if NSApp.isActive { NSApp.hide(nil) }
+        if let app = previousApp, !app.isTerminated {
+            if #available(macOS 14.0, *) {
+                app.activate()
+            } else {
+                app.activate(options: .activateIgnoringOtherApps)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            _ = sendCommandV()
+        }
+        return true
     }
 
     @objc private func togglePanel() {

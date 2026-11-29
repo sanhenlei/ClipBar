@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Carbon.HIToolbox
+import ApplicationServices
 
 // MARK: - 拖拽载荷（"cat:<id>" / "item:<id>"）
 struct DragID: Transferable, Equatable {
@@ -126,4 +127,25 @@ func hotKeyDisplay(_ code: UInt32, _ mods: UInt32) -> String {
     if mods & UInt32(shiftKey) != 0 { s += "⇧" }
     if mods & UInt32(cmdKey) != 0 { s += "⌘" }
     return s + keyName(code)
+}
+
+// MARK: - 辅助功能权限与模拟粘贴（⌘V）
+func isAccessibilityTrusted(prompt: Bool = false) -> Bool {
+    if !prompt { return AXIsProcessTrusted() }
+    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+    return AXIsProcessTrustedWithOptions(opts)
+}
+
+@discardableResult
+func sendCommandV() -> Bool {
+    guard let source = CGEventSource(stateID: .hidSystemState),
+          let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
+        return false
+    }
+    down.flags = .maskCommand
+    up.flags = .maskCommand
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    return true
 }
