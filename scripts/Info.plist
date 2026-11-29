@@ -13,7 +13,7 @@
     <key>LSUIElement</key><true/>
     <key>SUFeedURL</key><string>https://github.com/sanhenlei/ClipBar/releases/latest/download/appcast.xml</string>
     <!-- 下方公钥由 Sparkle bin/generate_keys 生成后填入（生成一次，终身不变） -->
-    <key>SUPublicEDKey</key><string>BYBcOBIRJcTHhxuE2S06o1ycIHkdGJT1ImIJlihS+yk=</string>
+    <key>SUPublicEDKey</key><string>xLI6TdLHrDUO6NcYvKXm49CthjhYH9bOdP6bQ2hDOUs=</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>

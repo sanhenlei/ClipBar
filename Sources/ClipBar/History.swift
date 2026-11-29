@@ -17,20 +17,42 @@ struct ClipEntry: Identifiable, Codable {
 
 final class ClipboardHistory: ObservableObject {
     @Published var items: [ClipEntry] = []
-    var maxCount: Int = UserDefaults.standard.object(forKey: "ClipBarHistMax") as? Int ?? 50
+    var maxCount: Int
+    private let defaults: UserDefaults
     private let saveKey = "ClipBarHistoryData_v1"
 
-    init() { load() }
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.maxCount = defaults.object(forKey: "ClipBarHistMax") as? Int ?? 50
+        load()
+    }
 
     func add(type: String, content: String, width: CGFloat? = nil, height: CGFloat? = nil) {
-        if !isImg(type), let first = items.first, first.type == type, first.content == content { return }
+        if let first = items.first, first.type == type, first.content == content,
+           !items.dropFirst().contains(where: { $0.type == type && $0.content == content }) {
+            return
+        }
+        items.removeAll { $0.type == type && $0.content == content }
         let e = ClipEntry(id: UUID(), type: type, content: content, timestamp: Date(), width: width, height: height)
         items.insert(e, at: 0)
-        if items.count > maxCount { items.removeLast() }
+        if items.count > maxCount { items = Array(items.prefix(maxCount)) }
         save()
     }
 
-    private func isImg(_ type: String) -> Bool { type == "img" }
+    func promote(id: UUID) {
+        guard let existing = items.first(where: { $0.id == id }) else { return }
+        items.removeAll { $0.id == id || ($0.type == existing.type && $0.content == existing.content) }
+        let promoted = ClipEntry(
+            id: existing.id,
+            type: existing.type,
+            content: existing.content,
+            timestamp: Date(),
+            width: existing.width,
+            height: existing.height
+        )
+        items.insert(promoted, at: 0)
+        save()
+    }
 
     func remove(_ e: ClipEntry) {
         items.removeAll { $0.id == e.id }
@@ -40,7 +62,7 @@ final class ClipboardHistory: ObservableObject {
     /// 调整历史上限（10-500），缩减时保留最新
     func setMax(_ n: Int) {
         maxCount = max(10, min(500, n))
-        UserDefaults.standard.set(maxCount, forKey: "ClipBarHistMax")
+        defaults.set(maxCount, forKey: "ClipBarHistMax")
         if items.count > maxCount {
             items = Array(items.prefix(maxCount))
             save()
@@ -49,12 +71,12 @@ final class ClipboardHistory: ObservableObject {
 
     private func save() {
         if let encoded = try? JSONEncoder().encode(items) {
-            UserDefaults.standard.set(encoded, forKey: saveKey)
+            defaults.set(encoded, forKey: saveKey)
         }
     }
 
     private func load() {
-        if let data = UserDefaults.standard.data(forKey: saveKey),
+        if let data = defaults.data(forKey: saveKey),
            let decoded = try? JSONDecoder().decode([ClipEntry].self, from: data) {
             items = decoded
         }
@@ -65,6 +87,7 @@ final class ClipboardHistory: ObservableObject {
 final class ClipboardManager: ObservableObject {
     private var timer: Timer?
     private var lastChangeCount: Int = 0
+    private var pendingHistoryCopy: (changeCount: Int, entryId: UUID)?
     private let pasteboard = NSPasteboard.general
     weak var history: ClipboardHistory?
 
@@ -76,12 +99,25 @@ final class ClipboardManager: ObservableObject {
         }
     }
 
+    func markHistoryCopy(entryId: UUID) {
+        pendingHistoryCopy = (pasteboard.changeCount, entryId)
+    }
+
     deinit { timer?.invalidate() }
 
     private func check() {
         let current = pasteboard.changeCount
         guard current != lastChangeCount else { return }
         lastChangeCount = current
+
+        let pending = pendingHistoryCopy
+        pendingHistoryCopy = nil
+        if let pending, pending.changeCount == current {
+            DispatchQueue.main.async {
+                self.history?.promote(id: pending.entryId)
+            }
+            return
+        }
 
         if let image = NSImage(pasteboard: pasteboard),
            let tiff = image.tiffRepresentation,
@@ -110,6 +146,7 @@ struct HistoryView: View {
     @ObservedObject var history: ClipboardHistory
     var onRequestFavText: (String) -> Void
     var onRequestFavImg: (String) -> Void
+    var onDidCopyEntry: (ClipEntry) -> Void = { _ in }
     var onNotify: (String) -> Void
 
     @State private var kw = ""
@@ -189,6 +226,7 @@ struct HistoryView: View {
                 .contentShape(Rectangle())
                 .onTapGesture {
                     copyText(e.content)
+                    onDidCopyEntry(e)
                     onNotify("已复制")
                 }
             VStack(alignment: .trailing, spacing: 4) {
@@ -216,8 +254,10 @@ struct HistoryView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                copyImage(e.content)
-                onNotify("已复制图片")
+                if copyImage(e.content) {
+                    onDidCopyEntry(e)
+                    onNotify("已复制图片")
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {

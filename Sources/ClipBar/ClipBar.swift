@@ -93,6 +93,7 @@ struct RootView: View {
                         history: history,
                         onRequestFavText: { favText = $0 },
                         onRequestFavImg: { favImg = $0 },
+                        onDidCopyEntry: { manager.markHistoryCopy(entryId: $0.id) },
                         onNotify: { notify($0) }
                     )
                     .frame(width: 300)

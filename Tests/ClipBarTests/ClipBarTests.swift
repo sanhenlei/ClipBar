@@ -82,3 +82,79 @@ final class StoreTests: XCTestCase {
         }
     }
 }
+
+final class ClipboardHistoryTests: XCTestCase {
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "ClipBarHistoryTests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        suiteName = nil
+        super.tearDown()
+    }
+
+    func testAddDeduplicatesOlderTextAndPromotesToTop() {
+        let h = ClipboardHistory(defaults: defaults)
+        h.add(type: "text", content: "first")
+        h.add(type: "text", content: "second")
+        h.add(type: "text", content: "first")
+
+        XCTAssertEqual(h.items.map(\.content), ["first", "second"])
+    }
+
+    func testAddDeduplicatesImageAndPromotesToTop() {
+        let h = ClipboardHistory(defaults: defaults)
+        h.add(type: "img", content: "img-a", width: 10, height: 10)
+        h.add(type: "img", content: "img-b", width: 20, height: 20)
+        h.add(type: "img", content: "img-a", width: 10, height: 10)
+
+        XCTAssertEqual(h.items.map(\.content), ["img-a", "img-b"])
+    }
+
+    func testAddTopDuplicateDoesNotDuplicate() {
+        let h = ClipboardHistory(defaults: defaults)
+        h.add(type: "text", content: "alpha")
+        let initialId = h.items.first?.id
+        h.add(type: "text", content: "alpha")
+
+        XCTAssertEqual(h.items.count, 1)
+        XCTAssertEqual(h.items.first?.id, initialId)
+    }
+
+    func testPromoteMovesEntryToTopUpdatesTimestampAndDeduplicates() {
+        let h = ClipboardHistory(defaults: defaults)
+        let oldDate = Date(timeIntervalSince1970: 1000)
+        let id1 = UUID()
+        let id2 = UUID()
+        let id3 = UUID()
+        h.items = [
+            ClipEntry(id: id3, type: "text", content: "newest", timestamp: oldDate, width: nil, height: nil),
+            ClipEntry(id: id2, type: "text", content: "target", timestamp: oldDate, width: nil, height: nil),
+            ClipEntry(id: id1, type: "text", content: "target", timestamp: oldDate, width: nil, height: nil),
+        ]
+
+        h.promote(id: id2)
+
+        XCTAssertEqual(h.items.map(\.id), [id2, id3])
+        XCTAssertGreaterThan(h.items[0].timestamp, oldDate)
+    }
+
+    func testPromoteTopEntryAndMissingId() {
+        let h = ClipboardHistory(defaults: defaults)
+        h.add(type: "text", content: "only")
+        let topId = h.items[0].id
+
+        h.promote(id: topId)
+        XCTAssertEqual(h.items.map(\.id), [topId])
+
+        h.promote(id: UUID())
+        XCTAssertEqual(h.items.map(\.id), [topId])
+    }
+}
