@@ -158,3 +158,42 @@ final class ClipboardHistoryTests: XCTestCase {
         XCTAssertEqual(h.items.map(\.id), [topId])
     }
 }
+
+final class UpdateVersionTests: XCTestCase {
+    func testParseAppcastVersionStandardXML() {
+        let xml = """
+        <?xml version="1.0" standalone="yes"?>
+        <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+          <channel>
+            <title>ClipBar</title>
+            <item>
+              <title>ClipBar 2.3 (12)</title>
+              <sparkle:version>12</sparkle:version>
+              <sparkle:shortVersionString>2.3</sparkle:shortVersionString>
+            </item>
+          </channel>
+        </rss>
+        """
+        let parsed = parseAppcastVersion(xml)
+        XCTAssertEqual(parsed, AppVersion(shortVersion: "2.3", build: "12"))
+        XCTAssertEqual(parsed?.display, "v2.3 (12)")
+    }
+
+    func testParseAppcastVersionFallbackAndInvalidXML() {
+        let buildOnly = "<item><sparkle:version>15</sparkle:version></item>"
+        XCTAssertEqual(parseAppcastVersion(buildOnly), AppVersion(shortVersion: "15", build: "15"))
+        XCTAssertNil(parseAppcastVersion("<rss><channel></channel></rss>"))
+    }
+
+    func testIsNewerComparesBuildAndSemanticVersion() {
+        let v22 = AppVersion(shortVersion: "2.2", build: "11")
+        let v23 = AppVersion(shortVersion: "2.3", build: "12")
+        XCTAssertTrue(v23.isNewer(than: v22))
+        XCTAssertFalse(v22.isNewer(than: v23))
+        XCTAssertFalse(v23.isNewer(than: v23))
+
+        let v210 = AppVersion(shortVersion: "2.10", build: "")
+        let v23NoBuild = AppVersion(shortVersion: "2.3", build: "")
+        XCTAssertTrue(v210.isNewer(than: v23NoBuild))
+    }
+}

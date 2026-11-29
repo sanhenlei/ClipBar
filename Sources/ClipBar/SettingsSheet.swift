@@ -3,7 +3,9 @@ import SwiftUI
 // MARK: - 设置面板：呼出快捷键录制 + 历史最大条数
 struct SettingsSheet: View {
     @ObservedObject var history: ClipboardHistory
+    @ObservedObject var updateState: UpdateState
     var applyHotKey: (UInt32, UInt32) -> Bool // 返回是否注册成功
+    var onCheckForUpdates: () -> Void
     var onDone: () -> Void
 
     @State private var keyCode: UInt32 = UInt32(UserDefaults.standard.object(forKey: "ClipBarHotKeyCode") as? Int ?? 9)
@@ -68,6 +70,22 @@ struct SettingsSheet: View {
                 Text("\(Int(cardSize))").font(.system(size: 11)).frame(width: 22, alignment: .trailing)
             }
 
+            Divider()
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("当前版本：\(updateState.currentDisplay)").font(.system(size: 12))
+                    Text("最新版本：\(updateState.latestDisplay)\(updateState.hasUpdate ? "（有新版本）" : "")")
+                        .font(.system(size: 11))
+                        .foregroundColor(updateState.hasUpdate ? .accentColor : .secondary)
+                }
+                Spacer()
+                Button("检查更新") {
+                    onCheckForUpdates()
+                }
+                .disabled(!updateState.canCheckForUpdates)
+            }
+
             if !msg.isEmpty {
                 Text(msg)
                     .font(.system(size: 11))
@@ -83,6 +101,7 @@ struct SettingsSheet: View {
         }
         .padding(18)
         .frame(width: 420)
+        .onAppear { updateState.refreshLatestVersion() }
         .onDisappear { cleanup() }
     }
 

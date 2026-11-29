@@ -40,9 +40,11 @@ struct RootView: View {
     @ObservedObject var store: Store
     @ObservedObject var history: ClipboardHistory
     @ObservedObject var manager: ClipboardManager
+    @ObservedObject var updateState: UpdateState
     var setPinned: (Bool) -> Void
     var onHotKeyChange: (UInt32, UInt32) -> Bool
     var onHideAndPaste: () -> Bool
+    var onCheckForUpdates: () -> Void
 
     @AppStorage("ClipBarPinned") private var pinned = true
     @State private var favText: String?
@@ -81,7 +83,12 @@ struct RootView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .sheet(isPresented: $showSettings) {
-                SettingsSheet(history: history, applyHotKey: onHotKeyChange) { showSettings = false }
+                SettingsSheet(
+                    history: history,
+                    updateState: updateState,
+                    applyHotKey: onHotKeyChange,
+                    onCheckForUpdates: onCheckForUpdates
+                ) { showSettings = false }
             }
 
             Divider()
@@ -151,7 +158,7 @@ struct RootView: View {
 
 // MARK: - App 入口：状态栏图标 + 悬浮面板 + 全局热键
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// @main 打在 NSApplicationDelegate 子类上不会自动接线 delegate，必须显式启动：
     /// 否则进程活着但 didFinishLaunching 永不执行 → 无图标/无面板/无监控（僵尸进程）
     static func main() {
@@ -163,8 +170,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private let store = Store()
+    private let updateState = UpdateState()
     /// Sparkle 自动更新：启动即初始化（startingUpdater: true 读取 Info.plist 的 SUFeedURL）
-    private let updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    private lazy var updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: updateState, userDriverDelegate: nil)
     private let history = ClipboardHistory()
     private let manager = ClipboardManager()
     private var panel: NSPanel!
@@ -191,6 +199,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installEditMenu()
         installSpaceGuard()
         installPreviousAppTracker()
+        updateState.attach(updater: updaterController.updater)
+        updateState.onStatusChange = { [weak self] in self?.refreshCheckUpdateTitle() }
+        updateState.refreshLatestVersion(force: true)
         HotKeyCenter.onToggle = { [weak self] in self?.togglePanel() }
         panel.makeKeyAndOrderFront(nil) // 首次启动展示面板
     }
@@ -251,11 +262,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var showMenuItem: NSMenuItem?
+    private var checkUpdateMenuItem: NSMenuItem?
 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "ClipBar")
         let menu = NSMenu()
+        menu.delegate = self
         let show = NSMenuItem(title: "显示主窗口", action: #selector(showPanel), keyEquivalent: "")
         show.target = self
         showMenuItem = show
@@ -265,6 +278,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 检查中/安装中 Sparkle 会通过菜单项校验自动置灰
         let checkUpdate = NSMenuItem(title: "检查更新", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
         checkUpdate.target = updaterController
+        checkUpdateMenuItem = checkUpdate
+        refreshCheckUpdateTitle()
         menu.addItem(checkUpdate)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "退出 ClipBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -278,6 +293,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func refreshShowTitle() {
         showMenuItem?.title = "显示主窗口（\(hotKeyDisplay(HotKeyCenter.currentKey, HotKeyCenter.currentMods))）"
+    }
+
+    private func refreshCheckUpdateTitle() {
+        checkUpdateMenuItem?.title = updateState.menuItemTitle
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        updateState.refreshLatestVersion()
+        refreshCheckUpdateTitle()
+    }
+
+    private func checkForUpdates() {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        updateState.refreshLatestVersion(force: true)
+        updaterController.checkForUpdates(nil)
     }
 
     /// 保存并即时重注册热键；同步菜单标题。返回是否注册成功
@@ -305,12 +339,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.isReleasedWhenClosed = false
         p.setFrameAutosaveName("ClipBarPanel")
         p.center()
-        let root = RootView(store: store, history: history, manager: manager, setPinned: { [weak self] pinned in
+        let root = RootView(store: store, history: history, manager: manager, updateState: updateState, setPinned: { [weak self] pinned in
             self?.panel.level = pinned ? .floating : .normal
         }, onHotKeyChange: { [weak self] code, mods in
             self?.applyHotKeyChange(code: code, mods: mods) ?? false
         }, onHideAndPaste: { [weak self] in
             self?.hideAndPaste() ?? false
+        }, onCheckForUpdates: { [weak self] in
+            self?.checkForUpdates()
         })
         p.contentView = NSHostingView(rootView: root)
         panel = p
