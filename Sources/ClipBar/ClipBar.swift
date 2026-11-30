@@ -94,7 +94,11 @@ struct RootView: View {
             Divider()
 
             HStack(spacing: 0) {
-                FavoritesView(store: store) { notify($0) }
+                FavoritesView(store: store, onNotify: { notify($0) }, onCopyPaste: {
+                    if !onHideAndPaste() {
+                        notify("请在「系统设置 → 隐私与安全性 → 辅助功能」中授权 ClipBar")
+                    }
+                })
                 if showHistory {
                     Divider()
                     HistoryView(

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct FavoritesView: View {
     @ObservedObject var store: Store
     var onNotify: (String) -> Void
+    var onCopyPaste: () -> Void = {} // 双击：复制后隐藏面板并回上个应用模拟 ⌘V
     @AppStorage("ClipBarCatSize") private var catFontSize: Double = 12
 
     // 弹窗
@@ -427,6 +428,7 @@ struct FavoritesView: View {
                 if item.isImg { _ = copyImage(item.src) } else { copyText(item.text) }
                 onNotify(item.isImg ? "已复制图片" : "已复制：\(item.head)")
             },
+            onCopyPaste: { onCopyPaste() },
             onEdit: { edit(item) },
             onPin: { store.togglePin(item.id) },
             onDel: { confirm = .delItem(item) }
@@ -465,6 +467,7 @@ struct FavoritesView: View {
                 copyText(v)
                 onNotify("已复制：\(item.head)")
             },
+            onCopyPaste: { onCopyPaste() },
             onEdit: { edit(item) },
             onPin: { store.togglePin(item.id) },
             onDel: { confirm = .delItem(item) }
@@ -536,6 +539,7 @@ struct FavCardView: View {
     let item: FavItem
     let catpath: String?
     let onCopy: () -> Void
+    let onCopyPaste: () -> Void
     let onEdit: () -> Void
     let onPin: () -> Void
     let onDel: () -> Void
@@ -570,6 +574,7 @@ struct FavCardView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
+            .onTapGesture(count: 2) { onCopy(); onCopyPaste() }
             .onTapGesture { onCopy() }
 
             Text(fmtDate(item.created)).font(.system(size: 10)).foregroundColor(.secondary)
@@ -605,6 +610,7 @@ struct CredGroupView: View {
     let item: FavItem
     @Binding var revealed: Bool
     let onCopy: (String) -> Void
+    let onCopyPaste: () -> Void
     let onEdit: () -> Void
     let onPin: () -> Void
     let onDel: () -> Void
@@ -668,6 +674,10 @@ struct CredGroupView: View {
                     .font(.system(size: cardFontSize - 1, weight: bold ? .semibold : .regular, design: mono ? .monospaced : .default))
                     .lineLimit(1)
                     .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        let v = copyValue ?? text
+                        if !v.isEmpty { onCopy(v); onCopyPaste() }
+                    }
                     .onTapGesture {
                         let v = copyValue ?? text
                         if !v.isEmpty { onCopy(v) }
@@ -686,6 +696,7 @@ struct CredGroupView: View {
                     .font(.system(size: cardFontSize - 1, design: .monospaced))
                     .lineLimit(1)
                     .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { onCopy(p); onCopyPaste() }
                     .onTapGesture { onCopy(p) }
                 Image(systemName: revealed ? "eye" : "eye.slash")
                     .font(.system(size: 9))
