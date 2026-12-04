@@ -47,11 +47,24 @@ struct RootView: View {
     var onCheckForUpdates: () -> Void
 
     @AppStorage("ClipBarPinned") private var pinned = true
+    @AppStorage("ClipBarHistoryWidth") private var historyWidth: Double = Double(defaultHistoryWidth)
     @State private var favText: String?
     @State private var favImg: String?
     @State private var toast: String?
     @State private var showSettings = false
     @State private var showHistory = true
+    @State private var dragStartHistoryWidth: CGFloat?
+
+    static let defaultHistoryWidth: CGFloat = 300
+    static let minHistoryWidth: CGFloat = 200
+    static let minFavoritesWidth: CGFloat = 360
+    static let dividerWidth: CGFloat = 7
+
+    /// 将历史栏宽度限制在 `[minHistoryWidth, totalWidth - minFavoritesWidth - dividerWidth]` 内
+    static func clampedHistoryWidth(_ proposed: CGFloat, totalWidth: CGFloat) -> CGFloat {
+        let maxHistory = max(minHistoryWidth, totalWidth - minFavoritesWidth - dividerWidth)
+        return min(max(proposed, minHistoryWidth), maxHistory)
+    }
 
     struct FavSheet: Identifiable {
         let id = UUID()
@@ -93,27 +106,42 @@ struct RootView: View {
 
             Divider()
 
-            HStack(spacing: 0) {
-                FavoritesView(store: store, onNotify: { notify($0) }, onCopyPaste: {
-                    if !onHideAndPaste() {
-                        notify("请在「系统设置 → 隐私与安全性 → 辅助功能」中授权 ClipBar")
-                    }
-                })
-                if showHistory {
-                    Divider()
-                    HistoryView(
-                        history: history,
-                        onRequestFavText: { favText = $0 },
-                        onRequestFavImg: { favImg = $0 },
-                        onDidCopyEntry: { manager.markHistoryCopy(entryId: $0.id) },
-                        onPasteEntry: { _ in
-                            if !onHideAndPaste() {
-                                notify("请在「系统设置 → 隐私与安全性 → 辅助功能」中授权 ClipBar")
+            GeometryReader { proxy in
+                let currentHistoryWidth = Self.clampedHistoryWidth(CGFloat(historyWidth), totalWidth: proxy.size.width)
+                HStack(spacing: 0) {
+                    FavoritesView(store: store, onNotify: { notify($0) }, onCopyPaste: {
+                        if !onHideAndPaste() {
+                            notify("请在「系统设置 → 隐私与安全性 → 辅助功能」中授权 ClipBar")
+                        }
+                    })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if showHistory {
+                        SplitDivider(
+                            onDrag: { translation in
+                                let start = dragStartHistoryWidth ?? currentHistoryWidth
+                                if dragStartHistoryWidth == nil { dragStartHistoryWidth = start }
+                                // 历史栏在右侧：向左拖（translation < 0）历史栏变宽，向右拖变窄
+                                let next = Self.clampedHistoryWidth(start - translation, totalWidth: proxy.size.width)
+                                historyWidth = Double(next)
+                            },
+                            onDragEnd: {
+                                dragStartHistoryWidth = nil
                             }
-                        },
-                        onNotify: { notify($0) }
-                    )
-                    .frame(width: 300)
+                        )
+                        HistoryView(
+                            history: history,
+                            onRequestFavText: { favText = $0 },
+                            onRequestFavImg: { favImg = $0 },
+                            onDidCopyEntry: { manager.markHistoryCopy(entryId: $0.id) },
+                            onPasteEntry: { _ in
+                                if !onHideAndPaste() {
+                                    notify("请在「系统设置 → 隐私与安全性 → 辅助功能」中授权 ClipBar")
+                                }
+                            },
+                            onNotify: { notify($0) }
+                        )
+                        .frame(width: currentHistoryWidth)
+                    }
                 }
             }
         }
@@ -157,6 +185,64 @@ struct RootView: View {
 
     private func notify(_ s: String) {
         toast = s
+    }
+}
+
+// MARK: - 可拖动分栏分割线
+private struct SplitDivider: View {
+    var onDrag: (CGFloat) -> Void
+    var onDragEnd: () -> Void
+
+    @State private var isHovering = false
+    @State private var isDragging = false
+    @State private var cursorPushed = false
+
+    var body: some View {
+        let active = isHovering || isDragging
+        ZStack {
+            Rectangle()
+                .fill(active ? Color.accentColor.opacity(0.6) : Color(nsColor: .separatorColor))
+                .frame(width: active ? 2 : 1)
+        }
+        .frame(width: RootView.dividerWidth)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            updateCursor()
+        }
+        .onDisappear {
+            if cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    if !isDragging {
+                        isDragging = true
+                        updateCursor()
+                    }
+                    onDrag(value.translation.width)
+                }
+                .onEnded { _ in
+                    isDragging = false
+                    updateCursor()
+                    onDragEnd()
+                }
+        )
+    }
+
+    private func updateCursor() {
+        let shouldShow = isHovering || isDragging
+        if shouldShow && !cursorPushed {
+            NSCursor.resizeLeftRight.push()
+            cursorPushed = true
+        } else if !shouldShow && cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
     }
 }
 

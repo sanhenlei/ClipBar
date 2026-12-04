@@ -197,3 +197,15 @@ final class UpdateVersionTests: XCTestCase {
         XCTAssertTrue(v210.isNewer(than: v23NoBuild))
     }
 }
+
+final class SplitLayoutTests: XCTestCase {
+    func testClampedHistoryWidthRespectsBounds() {
+        let total: CGFloat = 940
+        let maxAllowed = total - RootView.minFavoritesWidth - RootView.dividerWidth
+
+        XCTAssertEqual(RootView.clampedHistoryWidth(320, totalWidth: total), 320)
+        XCTAssertEqual(RootView.clampedHistoryWidth(80, totalWidth: total), RootView.minHistoryWidth)
+        XCTAssertEqual(RootView.clampedHistoryWidth(800, totalWidth: total), maxAllowed)
+        XCTAssertEqual(RootView.clampedHistoryWidth(300, totalWidth: 300), RootView.minHistoryWidth)
+    }
+}
