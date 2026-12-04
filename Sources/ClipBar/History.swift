@@ -224,17 +224,6 @@ struct HistoryView: View {
                 .font(.system(size: 12))
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    copyText(e.content)
-                    onDidCopyEntry(e)
-                    onPasteEntry(e)
-                }
-                .onTapGesture {
-                    copyText(e.content)
-                    onDidCopyEntry(e)
-                    onNotify("已复制")
-                }
             VStack(alignment: .trailing, spacing: 4) {
                 Text(fmtDate(e.timestamp.timeIntervalSince1970 * 1000)).font(.system(size: 10)).foregroundColor(.secondary)
                 HStack(spacing: 6) {
@@ -247,6 +236,13 @@ struct HistoryView: View {
         .padding(8)
         .background(Color(.controlBackgroundColor))
         .cornerRadius(6)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            triggerHistoryCopy(e, copy: { copyText(e.content) }, paste: true, notice: nil)
+        }
+        .onTapGesture {
+            triggerHistoryCopy(e, copy: { copyText(e.content) }, paste: false, notice: "已复制")
+        }
     }
 
     private func historyImgRow(_ e: ClipEntry) -> some View {
@@ -256,19 +252,6 @@ struct HistoryView: View {
                     Image(nsImage: img).resizable().scaledToFit().frame(height: 64).cornerRadius(4)
                 } else {
                     Rectangle().fill(Color.gray.opacity(0.2)).frame(height: 64)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                if copyImage(e.content) {
-                    onDidCopyEntry(e)
-                    onPasteEntry(e)
-                }
-            }
-            .onTapGesture {
-                if copyImage(e.content) {
-                    onDidCopyEntry(e)
-                    onNotify("已复制图片")
                 }
             }
             Spacer()
@@ -287,5 +270,22 @@ struct HistoryView: View {
         .padding(8)
         .background(Color(.controlBackgroundColor))
         .cornerRadius(6)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            triggerHistoryCopy(e, copy: { copyImage(e.content) }, paste: true, notice: nil)
+        }
+        .onTapGesture {
+            triggerHistoryCopy(e, copy: { copyImage(e.content) }, paste: false, notice: "已复制图片")
+        }
+    }
+
+    private func triggerHistoryCopy(_ e: ClipEntry, copy: () -> Bool, paste: Bool, notice: String?) {
+        guard copy() else { return }
+        onDidCopyEntry(e)
+        if paste {
+            onPasteEntry(e)
+        } else if let notice {
+            onNotify(notice)
+        }
     }
 }
