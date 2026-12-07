@@ -274,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// 用户意图的面板可见性；切换空间时系统会把 canJoinAllSpaces 的隐藏面板
     /// 重新挂到新 Space（进入全屏必触发），据此把它压回去
     private var panelShouldBeVisible = true
+    private var didPromptAccessibility = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         manager.history = history
@@ -463,7 +464,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     /// 隐藏面板、将焦点交回上一个应用并模拟 ⌘V 粘贴
     private func hideAndPaste() -> Bool {
-        guard isAccessibilityTrusted(prompt: true) else { return false }
+        if !isAccessibilityTrusted(prompt: !didPromptAccessibility) {
+            didPromptAccessibility = true
+            return false
+        }
+        didPromptAccessibility = false
         panel.orderOut(nil)
         panelShouldBeVisible = false
         if NSApp.isActive { NSApp.hide(nil) }

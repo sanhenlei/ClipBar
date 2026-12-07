@@ -18,6 +18,23 @@ mkdir -p "$DEST/Contents/Frameworks"
 rm -rf "$DEST/Contents/Frameworks/Sparkle.framework"
 cp -R .build/release/Sparkle.framework "$DEST/Contents/Frameworks/"
 install_name_tool -add_rpath @executable_path/../Frameworks "$DEST/Contents/MacOS/ClipBar" 2>/dev/null || true
-codesign --force --deep -s - "$DEST"
+SIGN_ID="${CODESIGN_IDENTITY:-ClipBar Code Signing}"
+if [ -n "${CODESIGN_KEYCHAIN:-}" ]; then
+    HAS_IDENTITY=$(security find-identity -p codesigning "$CODESIGN_KEYCHAIN" | grep -Fq "\"$SIGN_ID\"" && echo 1 || echo 0)
+else
+    HAS_IDENTITY=$(security find-identity -p codesigning | grep -Fq "\"$SIGN_ID\"" && echo 1 || echo 0)
+fi
+if [ "$HAS_IDENTITY" = "1" ]; then
+    SIGN_ARGS=(--force --deep --sign "$SIGN_ID")
+    [ -n "${CODESIGN_KEYCHAIN:-}" ] && SIGN_ARGS+=(--keychain "$CODESIGN_KEYCHAIN")
+    codesign "${SIGN_ARGS[@]}" "$DEST"
+    echo "🔐 已使用证书签名: $SIGN_ID"
+elif [ "${REQUIRE_CODESIGN:-0}" = "1" ]; then
+    echo "❌ 找不到代码签名证书: $SIGN_ID" >&2
+    exit 1
+else
+    echo "⚠️ 未找到证书「$SIGN_ID」，回退为 ad-hoc 签名（更新后辅助功能权限需重新授权）"
+    codesign --force --deep -s - "$DEST"
+fi
 touch "$DEST" # 更新包目录时间戳，Finder 里可见最新构建时间
 echo "✅ ClipBar.app 已更新: $DEST"
