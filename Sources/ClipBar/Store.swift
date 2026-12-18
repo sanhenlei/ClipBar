@@ -88,9 +88,14 @@ final class Store: ObservableObject {
     @Published var expanded: Set<String> = []
     @Published var catFilter: String = "" // 树分类名过滤
     @Published var localKw: String = "" // 本分类内容搜索
+    @Published private(set) var boundStoragePending = false // 外部绑定文件未就绪期间禁止覆写
 
     private var fileURL: URL
+    private let mirrorURL: URL
+    private let defaults: UserDefaults
     private var autoSave = true
+    private var retryTimer: Timer?
+    private var retryAttempts = 0
 
     static func defaultURL() -> URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -99,38 +104,122 @@ final class Store: ObservableObject {
         return dir.appendingPathComponent("data.json")
     }
 
-    init(fileURL url: URL? = nil) {
-        // 用户绑定过外部存储文件（云盘同步）则优先使用该路径
-        fileURL = url ?? UserDefaults.standard.string(forKey: "ClipBarStoreURL").map { URL(fileURLWithPath: $0) } ?? Self.defaultURL()
-        if let d = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode(FavData.self, from: d) {
+    private static func decodeFile(at url: URL) -> FavData? {
+        guard let d = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(FavData.self, from: d),
+              !decoded.cats.isEmpty else { return nil }
+        return decoded
+    }
+
+    init(fileURL url: URL? = nil, mirrorURL: URL? = nil, defaults: UserDefaults = .standard, startRetryTimer: Bool = true) {
+        self.defaults = defaults
+        // 仅传 url 不传 mirrorURL 时（如单元测试），镜像与主文件同路径，避免污染默认 data.json
+        if let url, mirrorURL == nil {
+            self.mirrorURL = url
+            self.fileURL = url
+        } else {
+            let resolvedMirror = mirrorURL ?? Self.defaultURL()
+            self.mirrorURL = resolvedMirror
+            // 用户绑定过外部存储文件（云盘同步）则优先使用该路径
+            self.fileURL = url ?? defaults.string(forKey: "ClipBarStoreURL").map { URL(fileURLWithPath: $0) } ?? resolvedMirror
+        }
+
+        let bound = fileURL.standardizedFileURL != self.mirrorURL.standardizedFileURL
+        if let decoded = Self.decodeFile(at: fileURL) {
             autoSave = false
             data = Self.heal(decoded)
             autoSave = true
+            boundStoragePending = false
+            if bound { saveMirror() }
+        } else if bound {
+            // 绑定了外部文件但开机时云盘尚未挂载就绪：禁止写回空文件，先用本地镜像兜底
+            boundStoragePending = true
+            if let mirrored = Self.decodeFile(at: self.mirrorURL) {
+                autoSave = false
+                data = Self.heal(mirrored)
+                autoSave = true
+            } else {
+                let root = Cat(id: Self.rid("c"), name: "全部分类", parent: "")
+                autoSave = false
+                data = FavData(cats: [root], items: [])
+                autoSave = true
+            }
+            if startRetryTimer { scheduleBoundReload() }
         } else {
             let root = Cat(id: Self.rid("c"), name: "全部分类", parent: "")
             autoSave = false
             data = FavData(cats: [root], items: [])
             autoSave = true
-            save()
+            if !FileManager.default.fileExists(atPath: fileURL.path) {
+                save()
+            }
         }
         selectedCat = rootId
         expanded = [rootId]
     }
 
+    deinit {
+        retryTimer?.invalidate()
+    }
+
     // MARK: 持久化
     func save() {
+        guard !(isBound && boundStoragePending) else { return }
         guard let d = try? JSONEncoder().encode(data) else { return }
         try? d.write(to: fileURL, options: .atomic)
+        if isBound { saveMirror() }
+    }
+
+    private func saveMirror() {
+        guard let d = try? JSONEncoder().encode(data) else { return }
+        try? d.write(to: mirrorURL, options: .atomic)
     }
 
     func reload() {
-        if let d = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode(FavData.self, from: d) {
+        if isBound && boundStoragePending {
+            _ = reloadBoundIfNeeded()
+            return
+        }
+        if let decoded = Self.decodeFile(at: fileURL) {
             autoSave = false
             data = Self.heal(decoded)
             autoSave = true
+            if isBound { saveMirror() }
         }
+    }
+
+    @discardableResult
+    func reloadBoundIfNeeded() -> Bool {
+        guard isBound && boundStoragePending else { return false }
+        guard let decoded = Self.decodeFile(at: fileURL) else { return false }
+        autoSave = false
+        data = Self.heal(decoded)
+        autoSave = true
+        if !data.cats.contains(where: { $0.id == selectedCat }) {
+            selectedCat = rootId
+        }
+        expanded.insert(rootId)
+        boundStoragePending = false
+        stopRetryTimer()
+        saveMirror()
+        return true
+    }
+
+    private func scheduleBoundReload() {
+        stopRetryTimer()
+        retryAttempts = 0
+        retryTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.retryAttempts += 1
+            if self.reloadBoundIfNeeded() || self.retryAttempts >= 30 {
+                self.stopRetryTimer()
+            }
+        }
+    }
+
+    private func stopRetryTimer() {
+        retryTimer?.invalidate()
+        retryTimer = nil
     }
 
     static func rid(_ prefix: String = "x") -> String {
@@ -360,25 +449,44 @@ final class Store: ObservableObject {
         save()
     }
 
-    var isBound: Bool { fileURL != Self.defaultURL() }
+    var isBound: Bool { fileURL.standardizedFileURL != mirrorURL.standardizedFileURL }
 
-    /// 把所选文件绑定为存储文件：文件含有效数据→覆盖当前数据；空/新文件→把当前数据写进去。
+    /// 把所选文件绑定为存储文件：文件含有效数据→覆盖当前数据；空/新文件→把当前数据写进去；
+    /// 非空但格式无效或不可读→抛错而不覆写原文件。
     /// 路径持久化，重启后继续读写该文件（可放云盘实现多机同步）
     func bindStorage(to url: URL) throws {
-        if let d = try? Data(contentsOf: url),
-           let nd = try? JSONDecoder().decode(FavData.self, from: d), !nd.cats.isEmpty,
-           let text = String(data: d, encoding: .utf8) {
-            try loadJSON(text) // 有效数据文件：内容覆盖当前数据
+        if FileManager.default.fileExists(atPath: url.path) {
+            let raw = try Data(contentsOf: url)
+            if !raw.isEmpty {
+                guard let nd = try? JSONDecoder().decode(FavData.self, from: raw), !nd.cats.isEmpty else {
+                    throw NSError(domain: "ClipBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "文件格式不符（需要包含 cats 与 items）"])
+                }
+                autoSave = false
+                data = Self.heal(nd)
+                autoSave = true
+                selectedCat = rootId
+                expanded = [rootId]
+                fileURL = url
+                boundStoragePending = false
+                stopRetryTimer()
+                defaults.set(url.path, forKey: "ClipBarStoreURL")
+                save()
+                return
+            }
         }
         fileURL = url
-        UserDefaults.standard.set(url.path, forKey: "ClipBarStoreURL")
+        boundStoragePending = false
+        stopRetryTimer()
+        defaults.set(url.path, forKey: "ClipBarStoreURL")
         save()
     }
 
     /// 解除绑定：改回默认 data.json（当前数据随之写回默认文件）
     func resetStorage() {
-        UserDefaults.standard.removeObject(forKey: "ClipBarStoreURL")
-        fileURL = Self.defaultURL()
+        stopRetryTimer()
+        boundStoragePending = false
+        defaults.removeObject(forKey: "ClipBarStoreURL")
+        fileURL = mirrorURL
         save()
     }
 }

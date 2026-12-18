@@ -454,6 +454,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
            front.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousApp = front
         }
+        store.reloadBoundIfNeeded()
         panelShouldBeVisible = true
         if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate(ignoringOtherApps: true)

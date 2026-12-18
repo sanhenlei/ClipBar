@@ -81,6 +81,66 @@ final class StoreTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(list[i].created, list[i + 1].created)
         }
     }
+
+    func testBoundStorageUnavailableDoesNotOverwriteAndRecovers() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipbar-bound-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "ClipBarStoreTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let mirrorURL = dir.appendingPathComponent("mirror.json")
+        let boundURL = dir.appendingPathComponent("cloud/clip-favs-data.json")
+        try Data(testJSON().utf8).write(to: mirrorURL, options: .atomic)
+        defaults.set(boundURL.path, forKey: "ClipBarStoreURL")
+
+        let s = Store(mirrorURL: mirrorURL, defaults: defaults, startRetryTimer: false)
+        XCTAssertTrue(s.isBound)
+        XCTAssertTrue(s.boundStoragePending)
+        XCTAssertEqual(s.data.items.count, 3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: boundURL.path))
+
+        s.save()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: boundURL.path))
+
+        // 模拟云盘就绪并写入新数据
+        try FileManager.default.createDirectory(at: boundURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fresh = FavData(
+            cats: [Cat(id: "r1", name: "全部分类", parent: "")],
+            items: [FavItem(id: "fresh1", cat: "r1", type: "text", text: "from-cloud")]
+        )
+        try JSONEncoder().encode(fresh).write(to: boundURL, options: .atomic)
+
+        XCTAssertTrue(s.reloadBoundIfNeeded())
+        XCTAssertFalse(s.boundStoragePending)
+        XCTAssertEqual(s.data.items.map(\.text), ["from-cloud"])
+
+        let mirroredAfter = try JSONDecoder().decode(FavData.self, from: Data(contentsOf: mirrorURL))
+        XCTAssertEqual(mirroredAfter.items.map(\.text), ["from-cloud"])
+    }
+
+    func testBindStorageRejectsCorruptNonEmptyFileWithoutOverwriting() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipbar-corrupt-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "ClipBarStoreCorruptTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let mirrorURL = dir.appendingPathComponent("mirror.json")
+        let badURL = dir.appendingPathComponent("bad.json")
+        try Data("not json".utf8).write(to: badURL, options: .atomic)
+
+        let s = Store(mirrorURL: mirrorURL, defaults: defaults, startRetryTimer: false)
+        XCTAssertThrowsError(try s.bindStorage(to: badURL))
+        XCTAssertEqual(try String(contentsOf: badURL, encoding: .utf8), "not json")
+        XCTAssertFalse(s.isBound)
+    }
 }
 
 final class ClipboardHistoryTests: XCTestCase {
