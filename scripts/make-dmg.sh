@@ -2,7 +2,7 @@
 # 打包 ClipBar.dmg：staging 放 app + Applications 软链（拖拽安装布局），UDZO 压缩
 set -euo pipefail
 cd "$(dirname "$0")/.."
-./scripts/make-app.sh # 先刷出最新构建
+[ "${SKIP_APP_BUILD:-0}" = "1" ] || ./scripts/make-app.sh # 先刷出最新构建
 SRC=/Applications/ClipBar.app
 [ -d "$SRC" ] || SRC="$(pwd)/ClipBar.app"
 STAGE=$(mktemp -d)

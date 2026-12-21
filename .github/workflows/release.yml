@@ -60,7 +60,7 @@ jobs:
           codesign -dr - "$APP_PATH"
 
       - name: 制作 DMG
-        run: ./scripts/make-dmg.sh
+        run: SKIP_APP_BUILD=1 ./scripts/make-dmg.sh
 
       - name: EdDSA 签名并生成 appcast.xml
         env:

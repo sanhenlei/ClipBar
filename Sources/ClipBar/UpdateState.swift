@@ -23,26 +23,50 @@ struct AppVersion: Equatable {
 }
 
 func parseAppcastVersion(_ xml: String) -> AppVersion? {
-    func firstMatch(_ pattern: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []),
-              let match = regex.firstMatch(in: xml, range: NSRange(xml.startIndex..., in: xml)),
+    func firstMatch(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               match.numberOfRanges > 1,
-              let range = Range(match.range(at: 1), in: xml) else {
+              let range = Range(match.range(at: 1), in: text) else {
             return nil
         }
-        let s = xml[range].trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = text[range].trimmingCharacters(in: .whitespacesAndNewlines)
         return s.isEmpty ? nil : s
     }
 
-    let short = firstMatch(#"<sparkle:shortVersionString>([^<]+)</sparkle:shortVersionString>"#)
-    let build = firstMatch(#"<sparkle:version>([^<]+)</sparkle:version>"#) ?? ""
-    if let short {
-        return AppVersion(shortVersion: short, build: build)
+    func parseBlock(_ block: String) -> AppVersion? {
+        let short = firstMatch(#"<sparkle:shortVersionString>([^<]+)</sparkle:shortVersionString>"#, in: block)
+            ?? firstMatch(#"sparkle:shortVersionString="([^"]+)""#, in: block)
+        let build = firstMatch(#"<sparkle:version>([^<]+)</sparkle:version>"#, in: block)
+            ?? firstMatch(#"sparkle:version="([^"]+)""#, in: block)
+            ?? ""
+        if let short {
+            return AppVersion(shortVersion: short, build: build)
+        }
+        if !build.isEmpty {
+            return AppVersion(shortVersion: build, build: build)
+        }
+        return nil
     }
-    if !build.isEmpty {
-        return AppVersion(shortVersion: build, build: build)
+
+    if let itemRegex = try? NSRegularExpression(pattern: #"<item\b[^>]*>(.*?)</item>"#, options: [.dotMatchesLineSeparators]) {
+        let matches = itemRegex.matches(in: xml, range: NSRange(xml.startIndex..., in: xml))
+        if !matches.isEmpty {
+            var best: AppVersion?
+            for match in matches {
+                guard match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: xml) else { continue }
+                guard let candidate = parseBlock(String(xml[range])) else { continue }
+                if let currentBest = best {
+                    if candidate.isNewer(than: currentBest) { best = candidate }
+                } else {
+                    best = candidate
+                }
+            }
+            return best
+        }
     }
-    return nil
+
+    return parseBlock(xml)
 }
 
 final class UpdateState: NSObject, ObservableObject, SPUUpdaterDelegate {
@@ -125,9 +149,10 @@ final class UpdateState: NSObject, ObservableObject, SPUUpdaterDelegate {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.setValue("ClipBar/\(currentVersion.shortVersion)", forHTTPHeaderField: "User-Agent")
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            let statusOK = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? true
             let parsed: AppVersion? = {
-                guard error == nil, let data, let xml = String(data: data, encoding: .utf8) else { return nil }
+                guard error == nil, statusOK, let data, let xml = String(data: data, encoding: .utf8) else { return nil }
                 return parseAppcastVersion(xml)
             }()
             DispatchQueue.main.async {

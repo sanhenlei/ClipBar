@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import ClipBar
 
 final class StoreTests: XCTestCase {
@@ -141,6 +142,54 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: badURL, encoding: .utf8), "not json")
         XCTAssertFalse(s.isBound)
     }
+
+    func testHealBreaksCategoryCyclesAndDeduplicatesIds() {
+        let cyclic = FavData(
+            cats: [
+                Cat(id: "r1", name: "全部分类", parent: ""),
+                Cat(id: "a", name: "A", parent: "b"),
+                Cat(id: "b", name: "B", parent: "a"),
+                Cat(id: "self", name: "Self", parent: "self"),
+                Cat(id: "a", name: "A-dup", parent: "r1"),
+            ],
+            items: []
+        )
+        let healed = Store.heal(cyclic)
+        XCTAssertEqual(healed.cats.count, 4)
+        let s = makeStore()
+        s.data = healed
+        // 环路被断开后，所有分类都能在有限步内回溯到根节点
+        for c in s.data.cats {
+            let chain = s.path(of: c.id)
+            XCTAssertEqual(chain.first?.id, "r1")
+            XCTAssertEqual(chain.last?.id, c.id)
+        }
+    }
+
+    func testDescendantCatCountAndSubCountIndexes() throws {
+        let s = makeStore()
+        try s.loadJSON(try testJSON())
+        let work = s.data.cats.first { $0.name == "工作" }!
+        let server = s.data.cats.first { $0.name == "服务器" }!
+        _ = s.addCat("数据库", under: server.id)
+
+        XCTAssertEqual(s.descendantCatCount(of: work.id), 2)
+        XCTAssertEqual(s.descendantCatCount(of: server.id), 1)
+        XCTAssertEqual(s.subCount(work.id), 3)
+        XCTAssertEqual(s.subCount(server.id), 2)
+    }
+
+    func testReorderSelfDropIsNoOp() {
+        let s = makeStore()
+        let cat = s.addCat("测试", under: s.rootId).id
+        s.addText(cat: cat, text: "a", title: "")
+        s.addText(cat: cat, text: "b", title: "")
+        s.addText(cat: cat, text: "c", title: "")
+        let beforeIds = s.displayItems(catId: cat, kw: "").list.map(\.id)
+        s.reorderItem(beforeIds[2], target: beforeIds[2], before: false, in: cat, kind: "card")
+        let afterIds = s.displayItems(catId: cat, kw: "").list.map(\.id)
+        XCTAssertEqual(beforeIds, afterIds)
+    }
 }
 
 final class ClipboardHistoryTests: XCTestCase {
@@ -217,6 +266,45 @@ final class ClipboardHistoryTests: XCTestCase {
         h.promote(id: UUID())
         XCTAssertEqual(h.items.map(\.id), [topId])
     }
+
+    func testFilePersistenceAndLegacyDefaultsMigration() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipbar-hist-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("history.json")
+        let legacyEntries = [
+            ClipEntry(id: UUID(), type: "text", content: "from-legacy", timestamp: Date(), width: nil, height: nil)
+        ]
+        defaults.set(try JSONEncoder().encode(legacyEntries), forKey: "ClipBarHistoryData_v1")
+
+        let h1 = ClipboardHistory(defaults: defaults, fileURL: fileURL)
+        XCTAssertEqual(h1.items.map(\.content), ["from-legacy"])
+        XCTAssertNil(defaults.data(forKey: "ClipBarHistoryData_v1"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        h1.add(type: "text", content: "new-entry")
+        h1.flush()
+
+        let h2 = ClipboardHistory(defaults: defaults, fileURL: fileURL)
+        XCTAssertEqual(h2.items.map(\.content), ["new-entry", "from-legacy"])
+    }
+
+    func testShouldIgnoreConcealedAndTransientPasteboardTypes() {
+        XCTAssertTrue(ClipboardManager.shouldIgnorePasteboardTypes([
+            .string,
+            NSPasteboard.PasteboardType(rawValue: "org.nspasteboard.ConcealedType")
+        ]))
+        XCTAssertTrue(ClipboardManager.shouldIgnorePasteboardTypes([
+            NSPasteboard.PasteboardType(rawValue: "org.nspasteboard.TransientType")
+        ]))
+        XCTAssertTrue(ClipboardManager.shouldIgnorePasteboardTypes([
+            NSPasteboard.PasteboardType(rawValue: "com.agilebits.onepassword")
+        ]))
+        XCTAssertFalse(ClipboardManager.shouldIgnorePasteboardTypes([.string, .png]))
+        XCTAssertFalse(ClipboardManager.shouldIgnorePasteboardTypes(nil))
+    }
 }
 
 final class UpdateVersionTests: XCTestCase {
@@ -245,6 +333,24 @@ final class UpdateVersionTests: XCTestCase {
         XCTAssertNil(parseAppcastVersion("<rss><channel></channel></rss>"))
     }
 
+    func testParseAppcastVersionMultiItemAndEnclosureAttributes() {
+        let xml = """
+        <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+          <channel>
+            <item>
+              <enclosure url="https://example.com/2.5.dmg" sparkle:version="5" sparkle:shortVersionString="2.5" />
+            </item>
+            <item>
+              <sparkle:version>8</sparkle:version>
+              <sparkle:shortVersionString>2.8</sparkle:shortVersionString>
+            </item>
+          </channel>
+        </rss>
+        """
+        let parsed = parseAppcastVersion(xml)
+        XCTAssertEqual(parsed, AppVersion(shortVersion: "2.8", build: "8"))
+    }
+
     func testIsNewerComparesBuildAndSemanticVersion() {
         let v22 = AppVersion(shortVersion: "2.2", build: "11")
         let v23 = AppVersion(shortVersion: "2.3", build: "12")
@@ -255,6 +361,19 @@ final class UpdateVersionTests: XCTestCase {
         let v210 = AppVersion(shortVersion: "2.10", build: "")
         let v23NoBuild = AppVersion(shortVersion: "2.3", build: "")
         XCTAssertTrue(v210.isNewer(than: v23NoBuild))
+    }
+}
+
+final class CommonHelpersTests: XCTestCase {
+    func testDecodeBase64ImageDataSupportsRawAndDataURL() {
+        let raw = Data("hello-png".utf8).base64EncodedString()
+        XCTAssertEqual(decodeBase64ImageData(raw), Data("hello-png".utf8))
+        XCTAssertEqual(decodeBase64ImageData("data:image/png;base64,\(raw)"), Data("hello-png".utf8))
+    }
+
+    func testKeyNameTabAndGraveAreMappedCorrectly() {
+        XCTAssertEqual(keyName(48), "⇥")
+        XCTAssertEqual(keyName(50), "`")
     }
 }
 

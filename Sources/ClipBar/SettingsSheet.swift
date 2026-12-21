@@ -1,4 +1,5 @@
 import SwiftUI
+import Carbon.HIToolbox
 
 // MARK: - 设置面板：呼出快捷键录制 + 历史最大条数
 struct SettingsSheet: View {
@@ -8,9 +9,9 @@ struct SettingsSheet: View {
     var onCheckForUpdates: () -> Void
     var onDone: () -> Void
 
-    @State private var keyCode: UInt32 = UInt32(UserDefaults.standard.object(forKey: "ClipBarHotKeyCode") as? Int ?? 9)
-    @State private var mods: UInt32 = UInt32(UserDefaults.standard.object(forKey: "ClipBarHotKeyMods") as? Int ?? 768)
-    @State private var histMax: String = String(UserDefaults.standard.object(forKey: "ClipBarHistMax") as? Int ?? 50)
+    @State private var keyCode: UInt32 = HotKeyCenter.currentKey
+    @State private var mods: UInt32 = HotKeyCenter.currentMods
+    @State private var histMax: String = ""
     @AppStorage("ClipBarCatSize") private var catSize: Double = 12
     @AppStorage("ClipBarCardSize") private var cardSize: Double = 12
     @AppStorage("ClipBarPinned") private var pinnedDefault = true
@@ -101,7 +102,12 @@ struct SettingsSheet: View {
         }
         .padding(18)
         .frame(width: 420)
-        .onAppear { updateState.refreshLatestVersion() }
+        .onAppear {
+            keyCode = HotKeyCenter.currentKey
+            mods = HotKeyCenter.currentMods
+            histMax = String(history.maxCount)
+            updateState.refreshLatestVersion()
+        }
         .onDisappear { cleanup() }
     }
 
@@ -110,7 +116,7 @@ struct SettingsSheet: View {
         recording = true
         msg = ""
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
-            if ev.keyCode == 53 { // Esc 取消录制
+            if ev.keyCode == UInt16(kVK_Escape) { // Esc 取消录制
                 stopRecording()
                 return nil
             }
@@ -134,15 +140,16 @@ struct SettingsSheet: View {
     private func cleanup() { stopRecording() }
 
     private func save() {
-        guard let n = Int(histMax), (10...500).contains(n) else {
+        guard let n = Int(histMax.trimmingCharacters(in: .whitespaces)), (10...500).contains(n) else {
             msg = "历史条数需为 10-500 的数字"
             return
         }
-        if applyHotKey(keyCode, mods) {
-            history.setMax(n)
-            msg = "✓ 已保存并即时生效"
-        } else {
+        let hotKeyChanged = keyCode != HotKeyCenter.currentKey || mods != HotKeyCenter.currentMods
+        if hotKeyChanged && !applyHotKey(keyCode, mods) {
             msg = "快捷键注册失败（可能被其他软件占用），换一个组合试试"
+            return
         }
+        history.setMax(n)
+        msg = "✓ 已保存并即时生效"
     }
 }

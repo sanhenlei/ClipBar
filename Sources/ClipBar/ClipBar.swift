@@ -18,7 +18,7 @@ enum HotKeyCenter {
         return noErr
     }
 
-    /// 注册并覆盖旧热键。返回是否成功；失败时旧热键已清除，调用方可回退默认
+    /// 注册并覆盖旧热键。返回是否成功；失败时自动恢复之前的有效热键，避免快捷键失灵
     @discardableResult
     static func register(keyCode: UInt32, modifiers: UInt32) -> Bool {
         if !installed {
@@ -26,17 +26,48 @@ enum HotKeyCenter {
             guard InstallEventHandler(GetApplicationEventTarget(), handler, 1, &spec, nil, &eventHandler) == noErr else { return false }
             installed = true
         }
+        let hadPrevious = hotKeyRef != nil
+        let prevKey = currentKey
+        let prevMods = currentMods
         if let old = hotKeyRef { UnregisterEventHotKey(old); hotKeyRef = nil }
         var ref: EventHotKeyRef?
         let hkID = EventHotKeyID(signature: OSType(0x434C_4652), id: 1) // 'CLFR'
         let ok = RegisterEventHotKey(keyCode, modifiers, hkID, GetApplicationEventTarget(), 0, &ref) == noErr
-        if ok { hotKeyRef = ref; currentKey = keyCode; currentMods = modifiers }
-        return ok
+        if ok {
+            hotKeyRef = ref
+            currentKey = keyCode
+            currentMods = modifiers
+            return true
+        }
+        if hadPrevious {
+            var restored: EventHotKeyRef?
+            if RegisterEventHotKey(prevKey, prevMods, hkID, GetApplicationEventTarget(), 0, &restored) == noErr {
+                hotKeyRef = restored
+            }
+        }
+        return false
+    }
+
+    static func unregister() {
+        if let old = hotKeyRef {
+            UnregisterEventHotKey(old)
+            hotKeyRef = nil
+        }
+        if let h = eventHandler {
+            RemoveEventHandler(h)
+            eventHandler = nil
+            installed = false
+        }
     }
 }
 
 // MARK: - 主界面（页签：收藏 / 历史 + 钉住开关 + 轻提示）
 struct RootView: View {
+    private struct ToastMessage: Equatable {
+        let id = UUID()
+        let text: String
+    }
+
     @ObservedObject var store: Store
     @ObservedObject var history: ClipboardHistory
     @ObservedObject var manager: ClipboardManager
@@ -48,11 +79,10 @@ struct RootView: View {
 
     @AppStorage("ClipBarPinned") private var pinned = true
     @AppStorage("ClipBarHistoryWidth") private var historyWidth: Double = Double(defaultHistoryWidth)
-    @State private var favText: String?
-    @State private var favImg: String?
-    @State private var toast: String?
+    @AppStorage("ClipBarShowHistory") private var showHistory = true
+    @State private var favSheet: FavSheet?
+    @State private var toast: ToastMessage?
     @State private var showSettings = false
-    @State private var showHistory = true
     @State private var dragStartHistoryWidth: CGFloat?
 
     static let defaultHistoryWidth: CGFloat = 300
@@ -130,8 +160,8 @@ struct RootView: View {
                         )
                         HistoryView(
                             history: history,
-                            onRequestFavText: { favText = $0 },
-                            onRequestFavImg: { favImg = $0 },
+                            onRequestFavText: { favSheet = FavSheet(text: $0, img: nil) },
+                            onRequestFavImg: { favSheet = FavSheet(text: nil, img: $0) },
                             onDidCopyEntry: { manager.markHistoryCopy(entryId: $0.id) },
                             onPasteEntry: { _ in
                                 if !onHideAndPaste() {
@@ -149,7 +179,7 @@ struct RootView: View {
         .onChange(of: pinned) { p in setPinned(p) } // 设置面板/图钉两处改动都从这里同步到窗口层级
         .overlay(alignment: .bottom) {
             if let t = toast {
-                Text(t)
+                Text(t.text)
                     .font(.system(size: 12))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
@@ -159,32 +189,30 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.15), value: toast)
-        .task(id: toast) {
-            if toast != nil {
-                try? await Task.sleep(nanoseconds: 1_400_000_000)
+        .task(id: toast?.id) {
+            guard let currentId = toast?.id else { return }
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            if toast?.id == currentId {
                 toast = nil
             }
         }
-        .sheet(item: Binding(
-            get: { favText != nil || favImg != nil ? FavSheet(text: favText, img: favImg) : nil },
-            set: { if $0 == nil { favText = nil; favImg = nil } }
-        )) { s in
+        .sheet(item: $favSheet) { s in
             if let t = s.text {
-                TextItemSheet(store: store, state: TextDialogState(editing: nil, initialText: t)) {
-                    favText = nil
-                    notify("已收藏")
+                TextItemSheet(store: store, state: TextDialogState(editing: nil, initialText: t)) { saved in
+                    favSheet = nil
+                    if saved { notify("已收藏") }
                 }
             } else if let i = s.img {
-                ImgSheet(store: store, state: ImgDialogState(src: i, editing: nil)) {
-                    favImg = nil
-                    notify("已收藏")
+                ImgSheet(store: store, state: ImgDialogState(src: i, editing: nil)) { saved in
+                    favSheet = nil
+                    if saved { notify("已收藏") }
                 }
             }
         }
     }
 
     private func notify(_ s: String) {
-        toast = s
+        toast = ToastMessage(text: s)
     }
 }
 
@@ -248,7 +276,7 @@ private struct SplitDivider: View {
 
 // MARK: - App 入口：状态栏图标 + 悬浮面板 + 全局热键
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation, NSWindowDelegate {
     /// @main 打在 NSApplicationDelegate 子类上不会自动接线 delegate，必须显式启动：
     /// 否则进程活着但 didFinishLaunching 永不执行 → 无图标/无面板/无监控（僵尸进程）
     static func main() {
@@ -279,10 +307,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func applicationDidFinishLaunching(_ notification: Notification) {
         manager.history = history
         manager.start()
-        let savedCode = UInt32(UserDefaults.standard.object(forKey: "ClipBarHotKeyCode") as? Int ?? 9)
-        let savedMods = UInt32(UserDefaults.standard.object(forKey: "ClipBarHotKeyMods") as? Int ?? 768)
+        let savedCode = UInt32(UserDefaults.standard.object(forKey: "ClipBarHotKeyCode") as? Int ?? kVK_ANSI_V)
+        let savedMods = UInt32(UserDefaults.standard.object(forKey: "ClipBarHotKeyMods") as? Int ?? (cmdKey | shiftKey))
         if !HotKeyCenter.register(keyCode: savedCode, modifiers: savedMods) {
-            _ = HotKeyCenter.register(keyCode: 9, modifiers: 768) // 回退默认 ⌘⇧V
+            _ = HotKeyCenter.register(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | shiftKey)) // 回退默认 ⌘⇧V
         }
         setupStatusItem()
         setupPanel()
@@ -299,10 +327,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    /// LSUIElement 无菜单栏、缺 Edit 菜单，文本框的 ⌘C/⌘V/⌘X/⌘A 无处派发；补一个隐藏主菜单
+    func applicationWillTerminate(_ notification: Notification) {
+        history.flush()
+        if let m = keyMonitor {
+            NSEvent.removeMonitor(m)
+            keyMonitor = nil
+        }
+        if let obs = spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            spaceObserver = nil
+        }
+        if let obs = appActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            appActivateObserver = nil
+        }
+        HotKeyCenter.unregister()
+    }
+
+    /// LSUIElement 无菜单栏、缺 Edit 菜单，文本框的 ⌘Z/⌘⇧Z/⌘C/⌘V/⌘X/⌘A 无处派发；补一个隐藏主菜单
     private func installEditMenu() {
         let main = NSMenu()
         let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(redo)
+        edit.addItem(.separator())
         edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
@@ -316,10 +366,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// ⌘W 关闭面板（accessory 应用无菜单栏，没有系统级 ⌘W 入口，本地监听实现）；只关窗口不退出
     private func installCmdWClose() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
-            // 13 = kVK_ANSI_W；面板为 key 时拦截
-            if ev.keyCode == 13, ev.modifierFlags.contains(.command), self?.panel.isKeyWindow == true {
-                self?.panel.orderOut(nil)
-                self?.panelShouldBeVisible = false
+            guard let self else { return ev }
+            let mods = ev.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if ev.keyCode == UInt16(kVK_ANSI_W), mods == .command,
+               self.panel.isKeyWindow, self.panel.attachedSheet == nil {
+                self.panel.orderOut(nil)
+                self.panelShouldBeVisible = false
                 return nil
             }
             return ev
@@ -372,9 +424,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         refreshShowTitle()
         menu.addItem(show)
         menu.addItem(.separator())
-        // 检查中/安装中 Sparkle 会通过菜单项校验自动置灰
-        let checkUpdate = NSMenuItem(title: "检查更新", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
-        checkUpdate.target = updaterController
+        // 通过 validateMenuItem 同步 Sparkle 的 canCheckForUpdates，并在点击时激活应用确保更新窗口置前
+        let checkUpdate = NSMenuItem(title: "检查更新", action: #selector(checkForUpdatesFromMenu(_:)), keyEquivalent: "")
+        checkUpdate.target = self
         checkUpdateMenuItem = checkUpdate
         refreshCheckUpdateTitle()
         menu.addItem(checkUpdate)
@@ -384,10 +436,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         statusItem = item
     }
 
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem === checkUpdateMenuItem {
+            return updaterController.updater.canCheckForUpdates
+        }
+        return true
+    }
+
     @objc private func showPanel() {
         DispatchQueue.main.async { [weak self] in
             self?.bringToFront()
         }
+    }
+
+    @objc private func checkForUpdatesFromMenu(_ sender: Any?) {
+        checkForUpdates()
     }
 
     private func refreshShowTitle() {
@@ -420,7 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func setupPanel() {
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 800, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 580),
             styleMask: [.titled, .closable, .resizable, .nonactivatingPanel, .utilityWindow],
             backing: .buffered,
             defer: false
@@ -433,8 +496,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.delegate = self
-        p.setFrameAutosaveName("ClipBarPanel")
-        p.center()
         let root = RootView(store: store, history: history, manager: manager, updateState: updateState, setPinned: { [weak self] pinned in
             self?.panel.level = pinned ? .floating : .normal
         }, onHotKeyChange: { [weak self] code, mods in
@@ -445,6 +506,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.checkForUpdates()
         })
         p.contentView = NSHostingView(rootView: root)
+        // 先恢复历史窗口位置与尺寸，仅首次无记录时居中，避免每次重启覆盖用户位置
+        if !p.setFrameUsingName("ClipBarPanel") {
+            p.center()
+        }
+        p.setFrameAutosaveName("ClipBarPanel")
         panel = p
     }
 

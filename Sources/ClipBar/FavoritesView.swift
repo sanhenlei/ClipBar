@@ -92,14 +92,22 @@ struct FavoritesView: View {
             get: { confirm != nil },
             set: { if !$0 { confirm = nil } }
         ), presenting: confirm) { kind in
-            Button("删除", role: .destructive) {
-                if case .delCat(let c, _, _) = kind { store.delCat(c.id) }
-                if case .delItem(let i) = kind { store.delItem(i.id) }
-                confirm = nil
-            }
-            Button("移动", role: .destructive) {
-                if case .moveCat(let s, _, let d, _) = kind { store.moveCat(s, to: d) }
-                confirm = nil
+            switch kind {
+            case .delCat(let c, _, _):
+                Button("删除", role: .destructive) {
+                    store.delCat(c.id)
+                    confirm = nil
+                }
+            case .delItem(let i):
+                Button("删除", role: .destructive) {
+                    store.delItem(i.id)
+                    confirm = nil
+                }
+            case .moveCat(let s, _, let d, _):
+                Button("移动") {
+                    store.moveCat(s, to: d)
+                    confirm = nil
+                }
             }
             Button("取消", role: .cancel) { confirm = nil }
         } message: { kind in
@@ -130,7 +138,12 @@ struct FavoritesView: View {
         // 新建子分类
         .alert("新建分类", isPresented: Binding(
             get: { newCatParent != nil },
-            set: { if !$0 { newCatParent = nil } }
+            set: {
+                if !$0 {
+                    newCatParent = nil
+                    newCatName = ""
+                }
+            }
         )) {
             TextField("分类名", text: $newCatName)
             Button("新建") {
@@ -148,13 +161,13 @@ struct FavoritesView: View {
         }
         // 三种编辑弹窗
         .sheet(item: $textDialog) { s in
-            TextItemSheet(store: store, state: s) { textDialog = nil }
+            TextItemSheet(store: store, state: s) { _ in textDialog = nil }
         }
         .sheet(item: $credDialog) { s in
-            CredSheet(store: store, state: s) { credDialog = nil }
+            CredSheet(store: store, state: s) { _ in credDialog = nil }
         }
         .sheet(item: $imgDialog) { s in
-            ImgSheet(store: store, state: s) { imgDialog = nil }
+            ImgSheet(store: store, state: s) { _ in imgDialog = nil }
         }
     }
 
@@ -172,16 +185,51 @@ struct FavoritesView: View {
                 }
                 smallBtn("导入", "选择 JSON 作为存储文件：有效内容覆盖当前数据，之后持续读写该文件（可放云盘多机同步）") { importFile() }
                 smallBtn("导出", "导出为 uTools 插件可导入的 JSON") { exportFile() }
-                if store.isBound {
-                    smallBtn("恢复默认存储", "解除外部文件绑定，改回默认 data.json（当前数据写回默认文件）") {
-                        store.resetStorage()
-                        onNotify("已恢复默认存储：data.json")
-                    }
-                }
+                Spacer(minLength: 0)
                 smallBtn("«", "收起为 tabs 栏") { treeCollapsed = true }
             }
             .padding(.horizontal, 6)
             .padding(.top, 6)
+
+            if store.isBound {
+                HStack(spacing: 4) {
+                    Image(systemName: store.boundStoragePending ? "exclamationmark.triangle.fill" : "externaldrive.connected.to.line.below")
+                        .font(.system(size: 10))
+                        .foregroundColor(store.boundStoragePending ? .orange : .secondary)
+                    Text(store.boundStoragePending ? "等待同步文件就绪…" : store.storageFileName)
+                        .font(.system(size: 10))
+                        .foregroundColor(store.boundStoragePending ? .orange : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(store.storagePath)
+                    Spacer(minLength: 0)
+                    if store.boundStoragePending {
+                        Button("重试") {
+                            if store.reloadBoundIfNeeded() {
+                                onNotify("已加载同步文件：\(store.storageFileName)")
+                            } else {
+                                onNotify("同步文件仍未就绪")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10))
+                        .foregroundColor(.accentColor)
+                    }
+                    Button("恢复默认") {
+                        store.resetStorage()
+                        onNotify("已恢复默认存储：data.json")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .help("解除外部文件绑定，改回默认 data.json（当前数据写回默认文件）")
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color(.textBackgroundColor).opacity(0.6))
+                .cornerRadius(5)
+                .padding(.horizontal, 6)
+            }
 
             HStack {
                 Image(systemName: "magnifyingglass").foregroundColor(.secondary).font(.system(size: 10))
@@ -223,11 +271,14 @@ struct FavoritesView: View {
     private var catTabBar: some View {
         // 选中分类的祖先链：例 sqlserver → [sql, sqlserver]；sql → [sql]；全部分类 → []
         var chain: [Cat] = []
+        var visited: Set<String> = []
         var cur = store.cat(id: store.selectedCat)
-        while let c = cur, c.id != store.rootId {
-            chain.insert(c, at: 0)
+        while let c = cur, c.id != store.rootId, !visited.contains(c.id) {
+            visited.insert(c.id)
+            chain.append(c)
             cur = c.parent.isEmpty ? nil : store.cat(id: c.parent)
         }
+        chain.reverse()
         var rows: [(cats: [Cat], activeId: String?)] = [
             (store.children(of: store.rootId), chain.first?.id)
         ]
@@ -266,6 +317,14 @@ struct FavoritesView: View {
         .background(Color(.controlBackgroundColor))
     }
 
+    private func selectCategory(_ c: Cat) {
+        if store.selectedCat != c.id {
+            store.selectedCat = c.id
+            store.localKw = ""
+        }
+        store.expanded.insert(c.id)
+    }
+
     private func catTab(_ c: Cat, sub: Bool = false, label: String? = nil, activeId: String? = nil) -> some View {
         let selected = (activeId ?? store.selectedCat) == c.id
         return Text(label ?? c.name)
@@ -279,8 +338,7 @@ struct FavoritesView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                store.selectedCat = c.id
-                store.expanded.insert(c.id)
+                selectCategory(c)
             }
             .help(c.name)
     }
@@ -290,7 +348,6 @@ struct FavoritesView: View {
         let isRoot = c.parent.isEmpty
         let selected = store.selectedCat == c.id
         let hasKids = !store.children(of: c.id).isEmpty
-        let catpathOk = !isFiltering && !isRoot
         return HStack(spacing: 4) {
             Image(systemName: "chevron.right")
                 .font(.system(size: 8))
@@ -307,9 +364,7 @@ struct FavoritesView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    store.selectedCat = c.id
-                    store.expanded.insert(c.id)
-                    store.localKw = ""
+                    selectCategory(c)
                 }
             Text("\(store.subCount(c.id))").font(.system(size: 10)).foregroundColor(.secondary)
             if !isRoot {
@@ -325,7 +380,7 @@ struct FavoritesView: View {
                 Image(systemName: "trash").font(.system(size: 9)).help("删除")
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        confirm = .delCat(c, store.subCount(c.id), store.children(of: c.id).count)
+                        confirm = .delCat(c, store.subCount(c.id), store.descendantCatCount(of: c.id))
                     }
             }
         }
@@ -336,8 +391,7 @@ struct FavoritesView: View {
         .padding(.leading, CGFloat(r.depth) * 12)
         .contentShape(Rectangle())
         .onTapGesture {
-            store.selectedCat = c.id
-            if hasKids { store.expanded.insert(c.id) }
+            selectCategory(c)
         }
         .draggable(DragID(value: "cat:\(c.id)")) // 根分类不可拖（drop 校验 canMove 兜底）
         .dropDestination(for: String.self) { payload, _ in
@@ -363,7 +417,6 @@ struct FavoritesView: View {
             RoundedRectangle(cornerRadius: 5)
                 .strokeBorder(Color.accentColor, lineWidth: catDropTarget == c.id ? 1.5 : 0)
         )
-        .opacity(catpathOk ? 1 : 1)
     }
 
     // MARK: 右侧内容区
@@ -379,9 +432,16 @@ struct FavoritesView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 Spacer()
-                HStack {
+                HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass").foregroundColor(.secondary).font(.system(size: 10))
                     TextField("本分类内搜索…", text: $store.localKw).textFieldStyle(.plain).font(.system(size: 11))
+                    if !store.localKw.isEmpty {
+                        Button { store.localKw = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 10))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundColor(.secondary)
+                    }
                 }
                 .padding(4)
                 .background(Color(.textBackgroundColor))
@@ -555,7 +615,7 @@ struct FavCardView: View {
                 }
                 if item.isImg {
                     Group {
-                        if let data = Data(base64Encoded: item.src), let img = NSImage(data: data) {
+                        if let img = ImageCache.image(forKey: "fav-\(item.id)", raw: item.src) {
                             Image(nsImage: img).resizable().scaledToFit().frame(maxHeight: 64)
                         } else {
                             Text("图片不可用").foregroundColor(.secondary)
