@@ -274,6 +274,33 @@ private struct SplitDivider: View {
     }
 }
 
+// MARK: - 面板空间与层级策略
+enum PanelWindowPolicy {
+    /// 仅在主动唤出时移至当前空间（含全屏空间），不使用 `.canJoinAllSpaces`，
+    /// 避免面板不在最前或隐藏时，其他应用进入全屏触发面板弹出到全屏窗口之上
+    static let collectionBehavior: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+
+    static func windowLevel(pinned: Bool) -> NSWindow.Level {
+        pinned ? .floating : .normal
+    }
+
+    /// 按下全局热键时决定隐藏还是唤出到当前空间最前：
+    /// - 面板不可见或不在当前空间：唤出到当前空间
+    /// - 固定置顶且已在当前空间可见：隐藏
+    /// - 取消固定且已在当前空间可见：仅当前台活跃/聚焦时隐藏，被其他窗口遮挡时先置前
+    static func shouldHideOnToggle(
+        isVisible: Bool,
+        isOnActiveSpace: Bool,
+        isPinned: Bool,
+        isKeyWindow: Bool,
+        isAppActive: Bool
+    ) -> Bool {
+        guard isVisible && isOnActiveSpace else { return false }
+        if isPinned { return true }
+        return isKeyWindow || isAppActive
+    }
+}
+
 // MARK: - App 入口：状态栏图标 + 悬浮面板 + 全局热键
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation, NSWindowDelegate {
@@ -299,8 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var spaceObserver: Any?
     private var previousApp: NSRunningApplication?
     private var appActivateObserver: Any?
-    /// 用户意图的面板可见性；切换空间时系统会把 canJoinAllSpaces 的隐藏面板
-    /// 重新挂到新 Space（进入全屏必触发），据此把它压回去
+    /// 用户意图的面板可见性；切换空间后若系统仍把本应隐藏的面板显示出来，据此将其压回
     private var panelShouldBeVisible = true
     private var didPromptAccessibility = false
 
@@ -370,21 +396,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             let mods = ev.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if ev.keyCode == UInt16(kVK_ANSI_W), mods == .command,
                self.panel.isKeyWindow, self.panel.attachedSheet == nil {
-                self.panel.orderOut(nil)
-                self.panelShouldBeVisible = false
+                self.hidePanel()
                 return nil
             }
             return ev
         }
     }
 
-    /// 隐藏状态下切空间（如 Chrome 视频进全屏）时系统会把面板重新显示出来，监听后压回
+    private func hidePanel() {
+        panel.orderOut(nil)
+        panelShouldBeVisible = false
+    }
+
+    private func enforceHiddenIfNeeded() {
+        guard !panelShouldBeVisible, panel.isVisible else { return }
+        panel.orderOut(nil)
+    }
+
+    /// 切换空间后若系统仍把本应隐藏的面板显示出来，立即及下一轮主队列均将其压回
     private func installSpaceGuard() {
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            guard let self, !self.panelShouldBeVisible, self.panel.isVisible else { return }
-            self.panel.orderOut(nil)
+            self?.enforceHiddenIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.enforceHiddenIfNeeded()
+            }
         }
     }
 
@@ -399,6 +436,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationDidHide(_ notification: Notification) {
+        panelShouldBeVisible = false
+    }
 
     /// 已在运行时再次双击/激活 → 弹出面板（LSUIElement 无 Dock 图标，否则看起来像“打不开”）
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -491,13 +532,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         p.title = "ClipBar"
         // 启动时按存储的悬停设置设层级；onChange 只在值变化时触发，首帧不会同步到面板
         let pinned = UserDefaults.standard.object(forKey: "ClipBarPinned") as? Bool ?? true
-        p.level = pinned ? .floating : .normal
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.level = PanelWindowPolicy.windowLevel(pinned: pinned)
+        p.collectionBehavior = PanelWindowPolicy.collectionBehavior
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.delegate = self
         let root = RootView(store: store, history: history, manager: manager, updateState: updateState, setPinned: { [weak self] pinned in
-            self?.panel.level = pinned ? .floating : .normal
+            self?.panel.level = PanelWindowPolicy.windowLevel(pinned: pinned)
         }, onHotKeyChange: { [weak self] code, mods in
             self?.applyHotKeyChange(code: code, mods: mods) ?? false
         }, onHideAndPaste: { [weak self] in
@@ -516,17 +557,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     /// 唤出面板：先激活应用，否则未激活 accessory 应用的普通层级窗口抬不到其他应用之上
     private func bringToFront() {
+        let wasOnActiveSpace = panel.isOnActiveSpace
+        let wasHidden = !panel.isVisible || NSApp.isHidden || !panelShouldBeVisible || panel.isMiniaturized || !wasOnActiveSpace
         if let front = NSWorkspace.shared.frontmostApplication,
            front.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousApp = front
         }
         store.reloadBoundIfNeeded()
         panelShouldBeVisible = true
+        // 若面板此前留在其他空间，先移出再激活，避免系统切回旧空间，并使其随 moveToActiveSpace 落到当前空间
+        if panel.isVisible && !wasOnActiveSpace {
+            panel.orderOut(nil)
+        }
         if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate(ignoringOtherApps: true)
         if panel.isMiniaturized { panel.deminiaturize(nil) }
         panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
+        if wasHidden {
+            history.requestScrollToTop()
+        }
     }
 
     /// 隐藏面板、将焦点交回上一个应用并模拟 ⌘V 粘贴
@@ -536,8 +586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return false
         }
         didPromptAccessibility = false
-        panel.orderOut(nil)
-        panelShouldBeVisible = false
+        hidePanel()
         if NSApp.isActive { NSApp.hide(nil) }
         if let app = previousApp, !app.isTerminated {
             if #available(macOS 14.0, *) {
@@ -553,9 +602,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     @objc private func togglePanel() {
-        if panel.isVisible {
-            panel.orderOut(nil)
-            panelShouldBeVisible = false
+        if PanelWindowPolicy.shouldHideOnToggle(
+            isVisible: panel.isVisible,
+            isOnActiveSpace: panel.isOnActiveSpace,
+            isPinned: panel.level == .floating,
+            isKeyWindow: panel.isKeyWindow,
+            isAppActive: NSApp.isActive
+        ) {
+            hidePanel()
         } else {
             bringToFront()
         }

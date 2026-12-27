@@ -305,6 +305,20 @@ final class ClipboardHistoryTests: XCTestCase {
         XCTAssertFalse(ClipboardManager.shouldIgnorePasteboardTypes([.string, .png]))
         XCTAssertFalse(ClipboardManager.shouldIgnorePasteboardTypes(nil))
     }
+
+    func testRequestScrollToTopIncrementsToken() {
+        let h = ClipboardHistory(defaults: defaults)
+        h.add(type: "text", content: "item")
+        let beforeItems = h.items.map(\.id)
+        XCTAssertEqual(h.scrollToTopToken, 0)
+
+        h.requestScrollToTop()
+        XCTAssertEqual(h.scrollToTopToken, 1)
+
+        h.requestScrollToTop()
+        XCTAssertEqual(h.scrollToTopToken, 2)
+        XCTAssertEqual(h.items.map(\.id), beforeItems)
+    }
 }
 
 final class UpdateVersionTests: XCTestCase {
@@ -386,5 +400,40 @@ final class SplitLayoutTests: XCTestCase {
         XCTAssertEqual(RootView.clampedHistoryWidth(80, totalWidth: total), RootView.minHistoryWidth)
         XCTAssertEqual(RootView.clampedHistoryWidth(800, totalWidth: total), maxAllowed)
         XCTAssertEqual(RootView.clampedHistoryWidth(300, totalWidth: 300), RootView.minHistoryWidth)
+    }
+}
+
+final class PanelWindowPolicyTests: XCTestCase {
+    func testCollectionBehaviorDoesNotJoinAllSpacesAndSupportsActiveAndFullscreenSpace() {
+        let behavior = PanelWindowPolicy.collectionBehavior
+        XCTAssertTrue(behavior.contains(.moveToActiveSpace))
+        XCTAssertTrue(behavior.contains(.fullScreenAuxiliary))
+        XCTAssertFalse(behavior.contains(.canJoinAllSpaces))
+    }
+
+    func testWindowLevelMatchesPinnedState() {
+        XCTAssertEqual(PanelWindowPolicy.windowLevel(pinned: true), .floating)
+        XCTAssertEqual(PanelWindowPolicy.windowLevel(pinned: false), .normal)
+    }
+
+    func testShouldHideOnToggleBehavior() {
+        XCTAssertFalse(PanelWindowPolicy.shouldHideOnToggle(
+            isVisible: false, isOnActiveSpace: true, isPinned: true, isKeyWindow: true, isAppActive: true
+        ))
+        XCTAssertFalse(PanelWindowPolicy.shouldHideOnToggle(
+            isVisible: true, isOnActiveSpace: false, isPinned: true, isKeyWindow: false, isAppActive: false
+        ))
+        XCTAssertTrue(PanelWindowPolicy.shouldHideOnToggle(
+            isVisible: true, isOnActiveSpace: true, isPinned: true, isKeyWindow: false, isAppActive: false
+        ))
+        XCTAssertFalse(PanelWindowPolicy.shouldHideOnToggle(
+            isVisible: true, isOnActiveSpace: true, isPinned: false, isKeyWindow: false, isAppActive: false
+        ))
+        XCTAssertTrue(PanelWindowPolicy.shouldHideOnToggle(
+            isVisible: true, isOnActiveSpace: true, isPinned: false, isKeyWindow: true, isAppActive: false
+        ))
+        XCTAssertTrue(PanelWindowPolicy.shouldHideOnToggle(
+            isVisible: true, isOnActiveSpace: true, isPinned: false, isKeyWindow: false, isAppActive: true
+        ))
     }
 }

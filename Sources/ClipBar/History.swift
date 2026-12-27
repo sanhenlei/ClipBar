@@ -17,6 +17,7 @@ struct ClipEntry: Identifiable, Codable {
 
 final class ClipboardHistory: ObservableObject {
     @Published var items: [ClipEntry] = []
+    @Published private(set) var scrollToTopToken: Int = 0
     var maxCount: Int
     private let defaults: UserDefaults
     private let fileURL: URL?
@@ -91,6 +92,11 @@ final class ClipboardHistory: ObservableObject {
     /// 等待后台持久化队列写完（应用退出前或测试中使用）
     func flush() {
         saveQueue.sync {}
+    }
+
+    /// 通知历史列表滚动到顶部（窗口由隐藏恢复显示时调用）
+    func requestScrollToTop() {
+        scrollToTopToken += 1
     }
 
     private func save() {
@@ -243,6 +249,7 @@ struct HistoryView: View {
     @State private var kw = ""
     @State private var tab = 0 // 0 全部 1 文字 2 图片
     @State private var previewItem: PreviewWrapper?
+    private static let topAnchorID = "history-list-top"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -282,17 +289,29 @@ struct HistoryView: View {
                 Text(kw.isEmpty ? "暂无记录" : "无匹配记录").foregroundColor(.secondary).font(.system(size: 13))
                 Spacer()
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(list) { e in
-                            if e.isImg {
-                                historyImgRow(e)
-                            } else {
-                                historyTextRow(e)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            // 4pt 透明锚点 + 4pt 间距 = 与原 .padding(8) 完全一致的顶部留白
+                            Color.clear
+                                .frame(height: 4)
+                                .id(Self.topAnchorID)
+                            ForEach(list) { e in
+                                if e.isImg {
+                                    historyImgRow(e)
+                                } else {
+                                    historyTextRow(e)
+                                }
                             }
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
                     }
-                    .padding(8)
+                    .onChange(of: history.scrollToTopToken) { _ in
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(Self.topAnchorID, anchor: .top)
+                        }
+                    }
                 }
             }
         }
