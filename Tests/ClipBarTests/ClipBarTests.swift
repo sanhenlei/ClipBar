@@ -319,6 +319,134 @@ final class ClipboardHistoryTests: XCTestCase {
         XCTAssertEqual(h.scrollToTopToken, 2)
         XCTAssertEqual(h.items.map(\.id), beforeItems)
     }
+
+    private func makePNGData(width: Int, height: Int, color: NSColor = .red) -> Data {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        color.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])!
+    }
+
+    func testFileBackedImageAddDedupPromoteAndDelete() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipbar-img-hist-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("history.json")
+        let imagesDir = dir.appendingPathComponent("images", isDirectory: true)
+        let h = ClipboardHistory(defaults: defaults, fileURL: fileURL)
+
+        let pngA = makePNGData(width: 64, height: 64, color: .red)
+        let pngB = makePNGData(width: 64, height: 64, color: .blue)
+
+        h.addImage(pngData: pngA, width: 64, height: 64)
+        h.addImage(pngData: pngB, width: 64, height: 64)
+        XCTAssertEqual(h.items.count, 2)
+        XCTAssertEqual(h.items[0].content, "")
+        XCTAssertEqual(h.items[1].content, "")
+        XCTAssertNotNil(h.items[0].imageFile)
+        XCTAssertNotNil(h.items[0].contentHash)
+        XCTAssertNotEqual(h.items[0].contentHash, h.items[1].contentHash)
+
+        let fileB = try XCTUnwrap(h.items[0].imageFile)
+        let fileA = try XCTUnwrap(h.items[1].imageFile)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(fileA).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(fileB).path))
+
+        // 重新添加相同 PNG A：按 contentHash 去重并置顶，不产生孤立文件
+        h.addImage(pngData: pngA, width: 64, height: 64)
+        h.flush()
+        XCTAssertEqual(h.items.count, 2)
+        XCTAssertEqual(h.items[0].imageFile, fileA)
+        let filesAfterDedup = try FileManager.default.contentsOfDirectory(atPath: imagesDir.path)
+        XCTAssertEqual(Set(filesAfterDedup), Set([fileA, fileB]))
+
+        // promote 另一张文件化图片 B：不能因 content 都为空串而误删 A
+        let idB = h.items[1].id
+        h.promote(id: idB)
+        h.flush()
+        XCTAssertEqual(h.items.count, 2)
+        XCTAssertEqual(h.items[0].id, idB)
+        XCTAssertEqual(h.items[0].imageFile, fileB)
+        XCTAssertEqual(h.items[1].imageFile, fileA)
+
+        // 删除 B 后磁盘文件同步清理
+        let entryB = h.items[0]
+        h.remove(entryB)
+        h.flush()
+        XCTAssertEqual(h.items.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(fileB).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(fileA).path))
+    }
+
+    func testFileBackedImageSetMaxDeletesEvictedFiles() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipbar-img-max-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("history.json")
+        let imagesDir = dir.appendingPathComponent("images", isDirectory: true)
+        let h = ClipboardHistory(defaults: defaults, fileURL: fileURL)
+        h.setMax(12)
+
+        for i in 0..<11 {
+            let png = makePNGData(width: 16, height: 16, color: NSColor(calibratedRed: CGFloat(i) / 12.0, green: 0.2, blue: 0.3, alpha: 1))
+            h.addImage(pngData: png, width: 16, height: 16)
+        }
+        h.flush()
+        let oldestFile = try XCTUnwrap(h.items.last?.imageFile)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(oldestFile).path))
+
+        h.setMax(10)
+        h.flush()
+        XCTAssertEqual(h.items.count, 10)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(oldestFile).path))
+    }
+
+    func testLegacyBase64HistoryMigratesToFilesOnLoad() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipbar-img-migrate-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("history.json")
+        let png = makePNGData(width: 48, height: 32, color: .green)
+        let base64 = png.base64EncodedString()
+        let legacyId = UUID()
+        let legacyEntries = [
+            ClipEntry(id: legacyId, type: "img", content: base64, timestamp: Date(), width: 48, height: 32)
+        ]
+        try JSONEncoder().encode(legacyEntries).write(to: fileURL, options: .atomic)
+        let oldSize = try Data(contentsOf: fileURL).count
+
+        let h = ClipboardHistory(defaults: defaults, fileURL: fileURL)
+        h.flush()
+
+        XCTAssertEqual(h.items.count, 1)
+        XCTAssertEqual(h.items[0].content, "")
+        XCTAssertEqual(h.items[0].imageFile, "\(legacyId.uuidString).png")
+        XCTAssertNotNil(h.items[0].contentHash)
+        XCTAssertLessThan(try Data(contentsOf: fileURL).count, oldSize)
+
+        let favBase64 = try XCTUnwrap(h.imageBase64ForFavorite(h.items[0]))
+        XCTAssertEqual(Data(base64Encoded: favBase64), png)
+    }
 }
 
 final class UpdateVersionTests: XCTestCase {
@@ -388,6 +516,41 @@ final class CommonHelpersTests: XCTestCase {
     func testKeyNameTabAndGraveAreMappedCorrectly() {
         XCTAssertEqual(keyName(48), "⇥")
         XCTAssertEqual(keyName(50), "`")
+    }
+
+    func testImagePixelSizeAndThumbnailDownsampling() {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 1024,
+            pixelsHigh: 1024,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        let png = rep.representation(using: .png, properties: [:])!
+        let size = imagePixelSize(from: png)
+        XCTAssertEqual(size?.width, 1024)
+        XCTAssertEqual(size?.height, 1024)
+
+        ImageCache.clear()
+        let thumb = ImageCache.thumbnail(forKey: "test-thumb", raw: png.base64EncodedString(), maxPixelSize: 256)
+        XCTAssertNotNil(thumb)
+        if let thumb {
+            XCTAssertLessThanOrEqual(max(thumb.size.width, thumb.size.height), 256)
+        }
+        ImageCache.clear()
+    }
+
+    func testHistoryPreviewTextTruncatesLongStrings() {
+        let short = "hello clipbar"
+        XCTAssertEqual(historyPreviewText(short), short)
+
+        let long = String(repeating: "a", count: 10_000)
+        XCTAssertEqual(historyPreviewText(long).count, 400)
     }
 }
 

@@ -211,7 +211,7 @@ struct ImgSheet: View {
         VStack(spacing: 10) {
             Text(state.editing == nil ? "收藏图片到分类" : "编辑图片").font(.system(size: 14, weight: .semibold))
             Group {
-                if let img = ImageCache.image(forKey: cacheKey, raw: rawSrc) {
+                if let img = ImageCache.thumbnail(forKey: cacheKey, raw: rawSrc, maxPixelSize: 512) {
                     Image(nsImage: img).resizable().scaledToFit().frame(maxHeight: 160)
                 } else {
                     Text("图片不可用").foregroundColor(.secondary)

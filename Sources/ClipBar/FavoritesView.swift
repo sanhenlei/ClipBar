@@ -615,7 +615,7 @@ struct FavCardView: View {
                 }
                 if item.isImg {
                     Group {
-                        if let img = ImageCache.image(forKey: "fav-\(item.id)", raw: item.src) {
+                        if let img = ImageCache.thumbnail(forKey: "fav-\(item.id)", raw: item.src, maxPixelSize: 256) {
                             Image(nsImage: img).resizable().scaledToFit().frame(maxHeight: 64)
                         } else {
                             Text("图片不可用").foregroundColor(.secondary)

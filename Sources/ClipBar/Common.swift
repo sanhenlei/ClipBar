@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import Carbon.HIToolbox
 import ApplicationServices
+import ImageIO
 
 // MARK: - 拖拽载荷（"cat:<id>" / "item:<id>"）
 struct DragID: Transferable, Equatable {
@@ -37,39 +38,124 @@ private func isPNGData(_ data: Data) -> Bool {
 }
 
 @discardableResult
-func copyImage(_ dataURL: String) -> Bool {
-    guard let data = decodeBase64ImageData(dataURL), let img = NSImage(data: data) else { return false }
-    let p = NSPasteboard.general
-    p.clearContents()
-    let item = NSPasteboardItem()
-    var hasPayload = false
-    if isPNGData(data) {
-        hasPayload = item.setData(data, forType: .png) || hasPayload
+func copyImage(data: Data) -> Bool {
+    autoreleasepool {
+        let p = NSPasteboard.general
+        p.clearContents()
+        let item = NSPasteboardItem()
+        if isPNGData(data) {
+            return item.setData(data, forType: .png) && p.writeObjects([item])
+        }
+        guard let img = NSImage(data: data), let tiff = img.tiffRepresentation else { return false }
+        return item.setData(tiff, forType: .tiff) && p.writeObjects([item])
     }
-    if let tiff = img.tiffRepresentation {
-        hasPayload = item.setData(tiff, forType: .tiff) || hasPayload
-    }
-    return hasPayload && p.writeObjects([item])
 }
 
-// MARK: - 图片解码缓存（避免 SwiftUI 每次重绘都在主线程重复解码 Base64）
+@discardableResult
+func copyImage(_ dataURL: String) -> Bool {
+    guard let data = decodeBase64ImageData(dataURL) else { return false }
+    return copyImage(data: data)
+}
+
+@discardableResult
+func copyImage(fileURL: URL) -> Bool {
+    autoreleasepool {
+        guard let data = try? Data(contentsOf: fileURL) else { return false }
+        return copyImage(data: data)
+    }
+}
+
+// MARK: - ImageIO 轻量元信息读取与缩略图下采样
+func imagePixelSize(from data: Data) -> CGSize? {
+    guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+          let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+          let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+          let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue else {
+        return nil
+    }
+    return CGSize(width: w, height: h)
+}
+
+private func decodeThumbnail(from source: CGImageSource, maxPixelSize: CGFloat) -> (image: NSImage, cost: Int)? {
+    let opts: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+    ]
+    guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else { return nil }
+    let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    let cost = max(cg.bytesPerRow * cg.height, cg.width * cg.height * 4)
+    return (img, cost)
+}
+
+private func decodeFullImage(from source: CGImageSource) -> NSImage? {
+    let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+    guard let cg = CGImageSourceCreateImageAtIndex(source, 0, opts as CFDictionary) else { return nil }
+    return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+}
+
+// MARK: - 图片缩略图缓存（真实像素 cost 限额 + 避免主线程重复解码原图）
 enum ImageCache {
     private static let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 80
-        c.totalCostLimit = 64 * 1024 * 1024 // 64 MB
+        c.countLimit = 40
+        c.totalCostLimit = 12 * 1024 * 1024 // 12 MB 解码后像素内存
         return c
     }()
 
-    static func image(forKey id: String, raw: String) -> NSImage? {
+    static func thumbnail(forKey id: String, raw: String, maxPixelSize: CGFloat = 256) -> NSImage? {
         guard !raw.isEmpty else { return nil }
-        let key = "\(id)-\(raw.count)-\(raw.prefix(24))-\(raw.suffix(24))" as NSString
+        let key = "\(id)-\(Int(maxPixelSize))-\(raw.count)-\(raw.prefix(24))-\(raw.suffix(24))" as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
-        guard let data = decodeBase64ImageData(raw), let img = NSImage(data: data) else { return nil }
-        cache.setObject(img, forKey: key, cost: data.count)
-        return img
+        return autoreleasepool {
+            guard let data = decodeBase64ImageData(raw),
+                  let src = CGImageSourceCreateWithData(data as CFData, nil),
+                  let decoded = decodeThumbnail(from: src, maxPixelSize: maxPixelSize) else {
+                return nil
+            }
+            cache.setObject(decoded.image, forKey: key, cost: decoded.cost)
+            return decoded.image
+        }
+    }
+
+    static func thumbnail(forKey id: String, fileURL: URL, maxPixelSize: CGFloat = 256) -> NSImage? {
+        let key = "file-\(id)-\(Int(maxPixelSize))-\(fileURL.lastPathComponent)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        return autoreleasepool {
+            guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
+                  let decoded = decodeThumbnail(from: src, maxPixelSize: maxPixelSize) else {
+                return nil
+            }
+            cache.setObject(decoded.image, forKey: key, cost: decoded.cost)
+            return decoded.image
+        }
+    }
+
+    static func fullImage(raw: String) -> NSImage? {
+        guard !raw.isEmpty else { return nil }
+        return autoreleasepool {
+            guard let data = decodeBase64ImageData(raw),
+                  let src = CGImageSourceCreateWithData(data as CFData, nil) else {
+                return nil
+            }
+            return decodeFullImage(from: src)
+        }
+    }
+
+    static func fullImage(fileURL: URL) -> NSImage? {
+        autoreleasepool {
+            guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+            return decodeFullImage(from: src)
+        }
+    }
+
+    static func clear() {
+        cache.removeAllObjects()
     }
 }
 
@@ -85,9 +171,15 @@ func fmtDate(_ ts: Double) -> String {
 }
 
 func trimHead(_ t: String) -> String {
-    let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
+    let bounded = String(t.prefix(1024))
+    let s = bounded.trimmingCharacters(in: .whitespacesAndNewlines)
     let line = s.split(separator: "\n").first.map(String.init) ?? s
     return line.isEmpty ? "(空)" : String(line.prefix(300))
+}
+
+func historyPreviewText(_ t: String, limit: Int = 400) -> String {
+    guard t.count > limit else { return t }
+    return String(t.prefix(limit))
 }
 
 struct PreviewWrapper: Identifiable {

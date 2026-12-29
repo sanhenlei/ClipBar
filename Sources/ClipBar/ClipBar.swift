@@ -406,6 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func hidePanel() {
         panel.orderOut(nil)
         panelShouldBeVisible = false
+        ImageCache.clear()
     }
 
     private func enforceHiddenIfNeeded() {
@@ -439,6 +440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func applicationDidHide(_ notification: Notification) {
         panelShouldBeVisible = false
+        ImageCache.clear()
     }
 
     /// 已在运行时再次双击/激活 → 弹出面板（LSUIElement 无 Dock 图标，否则看起来像“打不开”）
@@ -449,6 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func windowWillClose(_ notification: Notification) {
         panelShouldBeVisible = false
+        ImageCache.clear()
     }
 
     private var showMenuItem: NSMenuItem?
